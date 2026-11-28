@@ -320,3 +320,325 @@ def test_list_item_classification():
         assert len(list_items) >= 1, f"Expected LIST_ITEM lines, got {[l.line_class for l in result.lines]}"
     finally:
         app.config.config.structure_layout_enabled = original
+
+
+# ============ Phase 1: New rule/flag tests ============
+
+def test_r4_out_of_order_sections():
+    """Education before Experience should trigger R4 (out of canonical order)."""
+    text = "Education\nBS Computer Science\nExperience\nPython developer\n"
+    records = [
+        _wr("w1", "Education", [72, 100, 160, 116]),
+        _wr("w2", "BS", [72, 120, 100, 136]),
+        _wr("w3", "Computer", [105, 120, 160, 136]),
+        _wr("w4", "Science", [165, 120, 220, 136]),
+        _wr("w5", "Experience", [72, 160, 170, 176]),
+        _wr("w6", "Python", [72, 180, 130, 196]),
+        _wr("w7", "developer", [135, 180, 210, 196]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    assert "R4_OUT_OF_ORDER_SECTIONS" in result.rule_flags, result.rule_flags
+
+
+def test_r5_unknown_section():
+    """Section not in canonical alias list should trigger R5."""
+    text = "Hobbies\nReading, hiking\n"
+    records = [
+        _wr("w1", "Hobbies", [72, 100, 130, 116]),
+        _wr("w2", "Reading", [72, 120, 130, 136]),
+        _wr("w3", "hiking", [135, 120, 180, 136]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    assert "R5_UNKNOWN_SECTION" in result.rule_flags, result.rule_flags
+
+
+def test_r6_invalid_email_format():
+    """Malformed email-like pattern should trigger R6."""
+    text = "Contact\njane@example\nExperience\nPython dev\n"
+    records = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "jane@example", [72, 120, 200, 136]),
+        _wr("w3", "Experience", [72, 160, 170, 176]),
+        _wr("w4", "Python", [72, 180, 130, 196]),
+        _wr("w5", "dev", [135, 180, 170, 196]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    assert "R6_INVALID_EMAIL_FORMAT" in result.rule_flags, result.rule_flags
+
+
+def test_r7_invalid_phone_format():
+    """Malformed phone-like pattern should trigger R7."""
+    text = "Contact\n123456\nExperience\nPython dev\n"
+    records = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "123456", [72, 120, 100, 136]),
+        _wr("w3", "Experience", [72, 160, 170, 176]),
+        _wr("w4", "Python", [72, 180, 130, 196]),
+        _wr("w5", "dev", [135, 180, 170, 196]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    assert "R7_INVALID_PHONE_FORMAT" in result.rule_flags, result.rule_flags
+
+
+def test_r10_employment_gap():
+    """Gap > 6 months between jobs should trigger R10."""
+    text = "Contact\nExperience\nJan 2020 - Jun 2020\nJan 2022 - Present\n"
+    records = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "Experience", [72, 160, 170, 176]),
+        _wr("w5", "Jan", [72, 180, 100, 196]),
+        _wr("w6", "2020", [105, 180, 145, 196]),
+        _wr("w7", "Jun", [150, 180, 180, 196]),
+        _wr("w8", "2020", [185, 180, 225, 196]),
+        _wr("w9", "Jan", [72, 220, 100, 236]),
+        _wr("w10", "2022", [105, 220, 145, 236]),
+    ]
+    result = extract_structure(text, records, track="resume", uploaded_at=1735689600)
+    assert "R10_GAP_IN_EMPLOYMENT" in result.rule_flags, result.rule_flags
+
+
+def test_f1_mixed_date_formats():
+    """Mixed ISO and DMY date formats should trigger F1."""
+    text = "Experience\n2020-01-01 to 01/02/2021\n"
+    records = [
+        _wr("w1", "Experience", [72, 100, 170, 116]),
+        _wr("w2", "2020-01-01", [72, 120, 140, 136]),
+        _wr("w3", "01/02/2021", [145, 120, 230, 136]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    assert "F1_MIXED_DATE_FORMATS" in result.rule_flags, result.rule_flags
+
+
+def test_f2_inconsistent_header_font_sizes():
+    """Headings with different font sizes should trigger F2."""
+    import app.config
+    original = app.config.config.structure_layout_enabled
+    app.config.config.structure_layout_enabled = True
+    try:
+        text = "Experience\nPython dev\nEducation\nBS CS\n"
+        records = [
+            _wr_with_style("w1", "Experience", [72, 100, 170, 116], size=14.0, bold=True),
+            _wr_with_style("w2", "Python", [72, 120, 130, 136], size=12.0),
+            _wr_with_style("w3", "dev", [135, 120, 170, 136], size=12.0),
+            _wr_with_style("w4", "Education", [72, 160, 160, 176], size=20.0, bold=True),
+            _wr_with_style("w5", "BS", [72, 180, 90, 196], size=12.0),
+            _wr_with_style("w6", "CS", [95, 180, 120, 196], size=12.0),
+        ]
+        result = extract_structure(text, records, track="resume")
+        assert "F2_INCONSISTENT_FONT_SIZES" in result.rule_flags, result.rule_flags
+    finally:
+        app.config.config.structure_layout_enabled = original
+
+
+def test_f3_overlapping_text_blocks():
+    """Overlapping word bboxes should trigger F3."""
+    import app.config
+    original = app.config.config.structure_layout_enabled
+    app.config.config.structure_layout_enabled = True
+    try:
+        text = "Contact\nJane Doe\nExperience\nPython dev\n"
+        # Two words with overlapping bboxes at same position
+        records = [
+            _wr_with_style("w1", "Contact", [72, 100, 140, 116], size=14.0, bold=True),
+            _wr_with_style("w2", "Jane", [72, 130, 120, 150], size=12.0),
+            _wr_with_style("w3", "Doe", [110, 130, 150, 150], size=12.0),  # overlaps Jane
+            _wr_with_style("w4", "Experience", [72, 160, 170, 176], size=14.0, bold=True),
+            _wr_with_style("w5", "Python", [72, 180, 130, 196], size=12.0),
+            _wr_with_style("w6", "dev", [135, 180, 170, 196], size=12.0),
+        ]
+        result = extract_structure(text, records, track="resume")
+        assert "F3_OVERLAPPING_TEXT_BLOCKS" in result.rule_flags, result.rule_flags
+    finally:
+        app.config.config.structure_layout_enabled = original
+
+
+def test_f4_text_outside_margins():
+    """Text outside page margins should trigger F4."""
+    import app.config
+    original = app.config.config.structure_layout_enabled
+    app.config.config.structure_layout_enabled = True
+    try:
+        text = "Experience\nPython dev\n"
+        records = [
+            _wr_with_style("w1", "Experience", [72, 100, 170, 116], size=14.0, bold=True),
+            _wr_with_style("w2", "Python", [30, 140, 90, 160], size=12.0),  # x0 < 40
+        ]
+        result = extract_structure(text, records, track="resume")
+        assert "F4_TEXT_OUTSIDE_MARGINS" in result.rule_flags, result.rule_flags
+    finally:
+        app.config.config.structure_layout_enabled = original
+
+
+def test_f5_unusual_character_spacing():
+    """Unusual character spacing should trigger F5."""
+    import app.config
+    original = app.config.config.structure_layout_enabled
+    app.config.config.structure_layout_enabled = True
+    try:
+        text = "Contact\nJane Doe\nP   y   t   h   o   n\n"
+        records = [
+            _wr_with_style("w1", "Contact", [72, 100, 140, 116], size=14.0, bold=True),
+            _wr_with_style("w2", "Jane", [72, 130, 120, 150], size=12.0),
+            _wr_with_style("w3", "Doe", [130, 130, 160, 150], size=12.0),
+            _wr_with_style("w4", "P", [72, 160, 82, 180], size=12.0),
+            _wr_with_style("w5", "y", [120, 160, 130, 180], size=12.0),  # 38pt gap from P
+            _wr_with_style("w6", "t", [160, 160, 170, 180], size=12.0),  # 30pt gap
+            _wr_with_style("w7", "h", [200, 160, 210, 180], size=12.0),  # 30pt gap
+            _wr_with_style("w8", "o", [240, 160, 250, 180], size=12.0),  # 30pt gap
+            _wr_with_style("w9", "n", [280, 160, 290, 180], size=12.0),  # 30pt gap
+        ]
+        result = extract_structure(text, records, track="resume")
+        assert "F5_UNUSUAL_CHARACTER_SPACING" in result.rule_flags, result.rule_flags
+    finally:
+        app.config.config.structure_layout_enabled = original
+
+
+def test_f6_watermark_background():
+    """PAGE_FURNITURE lines should trigger F6."""
+    import app.config
+    original = app.config.config.structure_layout_enabled
+    app.config.config.structure_layout_enabled = True
+    try:
+        records_page1 = [
+            _wr_with_style("w1", "CONFIDENTIAL", [72, 50, 180, 66], size=10.0, page=1),
+        ]
+        records_page2 = [
+            _wr_with_style("w2", "CONFIDENTIAL", [72, 50, 180, 66], size=10.0, page=2),
+        ]
+        records = records_page1 + records_page2
+        text = "CONFIDENTIAL\nCONFIDENTIAL\n"
+        result = extract_structure(text, records, track="resume")
+        assert "F6_WATERMARK_OR_BACKGROUND" in result.rule_flags, result.rule_flags
+    finally:
+        app.config.config.structure_layout_enabled = original
+
+
+def test_m4_invisible_but_extracted():
+    """Word flagged not_visible should trigger M4."""
+    text = "Contact\njane@example.com\n"
+    records = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "jane@example.com", [72, 120, 200, 136], flags=["not_visible"]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    m4_flags = [f for f in result.manipulation_flags if f.flag_id == "M4_TEXT_OUTSIDE_VISIBLE"]
+    assert len(m4_flags) >= 1, result.manipulation_flags
+
+
+def test_m5_anomalous_font_map():
+    """Word flagged font_anomaly should trigger M5."""
+    text = "Contact\njane@example.com\n"
+    records = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "jane@example.com", [72, 120, 200, 136], flags=["font_anomaly"]),
+    ]
+    result = extract_structure(text, records, track="resume")
+    m5_flags = [f for f in result.manipulation_flags if f.flag_id == "M5_ANOMALOUS_FONT_MAP"]
+    assert len(m5_flags) >= 1, result.manipulation_flags
+
+
+def test_proposer_behind_flag_off():
+    """With structure_proposer_enabled=False, proposer should be None."""
+    import app.config
+    original = app.config.config.structure_proposer_enabled
+    app.config.config.structure_proposer_enabled = False
+    try:
+        text = "Contact\njane@example.com\n"
+        records = [
+            _wr("w1", "Contact", [72, 100, 140, 116]),
+            _wr("w2", "jane@example.com", [72, 120, 200, 136]),
+        ]
+        result = extract_structure(text, records, track="resume")
+        assert result.proposer is None
+    finally:
+        app.config.config.structure_proposer_enabled = original
+
+
+def test_proposer_behind_flag_on():
+    """With structure_proposer_enabled=True, proposer should be populated."""
+    import app.config
+    original = app.config.config.structure_proposer_enabled
+    app.config.config.structure_proposer_enabled = True
+    try:
+        text = "Contact\njane@example.com\n"
+        records = [
+            _wr("w1", "Contact", [72, 100, 140, 116]),
+            _wr("w2", "jane@example.com", [72, 120, 200, 136]),
+        ]
+        result = extract_structure(text, records, track="resume")
+        assert result.proposer is not None
+        assert result.proposer["agreed"] is True
+        assert result.proposer["agreement_gate"] == "passed"
+    finally:
+        app.config.config.structure_proposer_enabled = original
+
+
+def test_new_fields_change_record_root():
+    """Adding a new rule flag should change record_root."""
+    import app.config
+    original = app.config.config.structure_layout_enabled
+    app.config.config.structure_layout_enabled = True
+    try:
+        text = "Contact\nJane Doe\nExperience\nPython dev\nEducation\nBS CS\n"
+        records_a = [
+            _wr_with_style("w1", "Contact", [72, 100, 140, 120], size=14.0, bold=True),
+            _wr_with_style("w2", "Jane", [72, 140, 120, 160], size=12.0),
+            _wr_with_style("w3", "Doe", [130, 140, 160, 160], size=12.0),
+            _wr_with_style("w4", "Experience", [72, 180, 170, 200], size=14.0, bold=True),
+            _wr_with_style("w5", "Python", [72, 200, 130, 216], size=12.0),
+            _wr_with_style("w6", "dev", [135, 200, 170, 216], size=12.0),
+            _wr_with_style("w7", "Education", [72, 220, 160, 236], size=14.0, bold=True),
+            _wr_with_style("w8", "BS", [72, 240, 90, 256], size=12.0),
+            _wr_with_style("w9", "CS", [95, 240, 120, 256], size=12.0),
+        ]
+        result_a = extract_structure(text, records_a, track="resume")
+
+        # Same but with different font sizes for headings → F2 fires → different record_root
+        records_b = [
+            _wr_with_style("w1", "Contact", [72, 100, 140, 120], size=14.0, bold=True),
+            _wr_with_style("w2", "Jane", [72, 140, 120, 160], size=12.0),
+            _wr_with_style("w3", "Doe", [130, 140, 160, 160], size=12.0),
+            _wr_with_style("w4", "Experience", [72, 180, 170, 200], size=14.0, bold=True),
+            _wr_with_style("w5", "Python", [72, 200, 130, 216], size=12.0),
+            _wr_with_style("w6", "dev", [135, 200, 170, 216], size=12.0),
+            _wr_with_style("w7", "Education", [72, 220, 160, 236], size=20.0, bold=True),
+            _wr_with_style("w8", "BS", [72, 240, 90, 256], size=12.0),
+            _wr_with_style("w9", "CS", [95, 240, 120, 256], size=12.0),
+        ]
+        result_b = extract_structure(text, records_b, track="resume")
+
+        assert result_a.record_root != result_b.record_root, "record_root should change when F2 fires"
+    finally:
+        app.config.config.structure_layout_enabled = original
+
+
+def test_record_root_changes_with_new_flags():
+    """record_root should differ when R10 fires vs not."""
+    text_a = "Contact\nExperience\nJan 2020 - Dec 2020\nJan 2021 - Present\n"
+    records_a = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "Experience", [72, 160, 170, 176]),
+        _wr("w3", "Jan", [72, 180, 100, 196]),
+        _wr("w4", "2020", [105, 180, 145, 196]),
+        _wr("w5", "Dec", [150, 180, 180, 196]),
+        _wr("w6", "2020", [185, 180, 225, 196]),
+        _wr("w7", "Jan", [72, 220, 100, 236]),
+        _wr("w8", "2021", [105, 220, 145, 236]),
+    ]
+    result_a = extract_structure(text_a, records_a, track="resume", uploaded_at=1735689600)
+
+    text_b = "Contact\nExperience\nJan 2020 - Jun 2020\nJan 2022 - Present\n"
+    records_b = [
+        _wr("w1", "Contact", [72, 100, 140, 116]),
+        _wr("w2", "Experience", [72, 160, 170, 176]),
+        _wr("w3", "Jan", [72, 180, 100, 196]),
+        _wr("w4", "2020", [105, 180, 145, 196]),
+        _wr("w5", "Jun", [150, 180, 180, 196]),
+        _wr("w6", "2020", [185, 180, 225, 196]),
+        _wr("w7", "Jan", [72, 220, 100, 236]),
+        _wr("w8", "2022", [105, 220, 145, 236]),
+    ]
+    result_b = extract_structure(text_b, records_b, track="resume", uploaded_at=1735689600)
+
+    assert "R10_GAP_IN_EMPLOYMENT" in result_b.rule_flags
+    assert result_a.record_root != result_b.record_root, "record_root should change when R10 fires"

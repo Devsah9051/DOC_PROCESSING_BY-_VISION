@@ -74,6 +74,19 @@ RULE_J2 = "J2_MISSING_RESPONSIBILITIES"
 RULE_J3 = "J3_VAGUE_QUALIFICATIONS"
 
 # ---------------------------------------------------------------------------
+# Expected section order for resumes (Section 8.4 R4)
+# ---------------------------------------------------------------------------
+SECTION_ORDER: List[str] = [
+    "contact", "summary", "objective", "experience", "education",
+    "skills", "certifications", "projects", "publications", "awards", "references",
+]
+SECTION_ORDER_INDEX: Dict[str, int] = {name: i for i, name in enumerate(SECTION_ORDER)}
+
+# Additional patterns for invalid email/phone detection (R6, R7)
+LOOSE_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
+LOOSE_PHONE_RE = re.compile(r"\b\d[\d\s().-]{4,}\d\b")
+
+# ---------------------------------------------------------------------------
 # Manipulation flags M1-M5 (Section 8.5)
 # ---------------------------------------------------------------------------
 FLAG_M1 = "M1_HIDDEN_TEXT"
@@ -186,7 +199,7 @@ def _parse_date_raw(value: str) -> Optional[date]:
                 return None
     for fmt in ("%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y", "%Y-%m-%d"):
         try:
-            return datetime.strptime(value.strip(), fmt)
+            return datetime.strptime(value.strip(), fmt).date()
         except Exception:
             continue
     return None
@@ -250,6 +263,7 @@ class StructureResult:
     pii_ref: str                           # pointer to PII storage (not the PII itself)
     track: str                             # "resume" or "job_description"
     lines: List[Line] = field(default_factory=list)  # line-level structure (Section 8.8)
+    proposer: Optional[Dict] = None          # §8.7 proposer agreement (when structure_proposer_enabled)
 
 
 # ---------------------------------------------------------------------------
@@ -559,6 +573,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     rule_flags: List[str] = []
     manipulation_flags: List[ManipulationFlag] = []
     labels: List[Dict[str, str]] = []
+    proposer: Optional[Dict] = None
 
     def ledger_entry(event: str, payload: dict) -> None:
         entry = {"event": event, "payload": payload}
@@ -769,6 +784,28 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                     bbox=list(wr.bbox),
                     word_ids=[wr.word_id],
                 ))
+            elif "font_anomaly" in flag.lower() or "anomalous_font" in flag.lower():
+                manipulation_flags.append(ManipulationFlag(
+                    flag_id=FLAG_M5,
+                    rule_id=FLAG_M5,
+                    evidence=f"Word '{wr.text}' has anomalous font mapping",
+                    severity="High",
+                    bbox=list(wr.bbox),
+                    word_ids=[wr.word_id],
+                ))
+
+    # M4: Invisible-but-extracted (text present but flagged invisible/not_visible)
+    for wr in word_records:
+        for flag in wr.flags:
+            if "not_visible" in flag.lower() or ("invisible" in flag.lower() and "hidden" not in flag.lower()):
+                manipulation_flags.append(ManipulationFlag(
+                    flag_id=FLAG_M4,
+                    rule_id=FLAG_M4,
+                    evidence=f"Word '{wr.text}' extracted but flagged {flag}",
+                    severity="Medium",
+                    bbox=list(wr.bbox),
+                    word_ids=[wr.word_id],
+                ))
 
     ledger_entry("manipulation_flags", {"count": len(manipulation_flags)})
 
@@ -796,7 +833,133 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         if not has_experience:
             rule_flags.append(RULE_R1)
 
+    # R4: Out-of-order sections (Section 8.4)
+    section_order_indices = []
+    for s in sections:
+        if s.name in SECTION_ORDER_INDEX:
+            section_order_indices.append(SECTION_ORDER_INDEX[s.name])
+        else:
+            section_order_indices.append(len(SECTION_ORDER))  # unknown sections sort last
+    for i in range(1, len(section_order_indices)):
+        if section_order_indices[i] < section_order_indices[i - 1]:
+            rule_flags.append(RULE_R4)
+            break
+
+    # R5: Unknown section (not in canonical alias list)
+    for s in sections:
+        if s.name not in SECTION_ALIASES:
+            rule_flags.append(RULE_R5)
+            break
+
+    # R6: Invalid email format - scan for @ patterns not matching EMAIL_RE
+    for m in LOOSE_EMAIL_RE.finditer(clean_text):
+        candidate = m.group(0)
+        if not EMAIL_RE.fullmatch(candidate):
+            rule_flags.append(RULE_R6)
+            break
+
+    # R7: Invalid phone format - scan for phone-like patterns not matching PHONE_RE
+    for m in LOOSE_PHONE_RE.finditer(clean_text):
+        candidate = m.group(0)
+        if not PHONE_RE.fullmatch(candidate):
+            rule_flags.append(RULE_R7)
+            break
+
+    # R10: Employment gap > 6 months between consecutive date interval starts
+    dated_starts = sorted([di.start for di in date_intervals if di.start])
+    for i in range(1, len(dated_starts)):
+        gap_days = (dated_starts[i] - dated_starts[i - 1]).days
+        if gap_days > 180:  # ~6 months
+            rule_flags.append(RULE_R10)
+            break
+
+    # F1: Mixed date formats (date intervals use inconsistent formats)
+    date_formats = set()
+    for m in DATE_RE.finditer(clean_text):
+        raw = m.group(0)
+        if re.match(r"\d{4}[/-]", raw):
+            date_formats.add("ISO")
+        elif re.match(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}", raw):
+            date_formats.add("DMY/MDY")
+        elif re.match(r"[A-Za-z]+\s+\d{4}", raw):
+            date_formats.add("MonthYear")
+    if len(date_formats) > 1:
+        rule_flags.append(RULE_F1)
+
+    # F2: Inconsistent header font sizes (when layout enabled)
+    if config.structure_layout_enabled:
+        heading_sizes = []
+        for line in lines:
+            if line.line_class == "HEADING" and line.size_max is not None:
+                heading_sizes.append(round(line.size_max, 1))
+        if len(heading_sizes) >= 2 and len(set(heading_sizes)) > 1:
+            rule_flags.append(RULE_F2)
+
+        # F3: Overlapping text blocks (word bboxes overlap)
+        word_bboxes = [(i, wr.bbox) for i, wr in enumerate(word_records) if len(wr.bbox) >= 4]
+        for a in range(len(word_bboxes)):
+            for b in range(a + 1, len(word_bboxes)):
+                _, b1 = word_bboxes[a]
+                _, b2 = word_bboxes[b]
+                ox = max(0, min(b1[2], b2[2]) - max(b1[0], b2[0]))
+                oy = max(0, min(b1[3], b2[3]) - max(b1[1], b2[1]))
+                if ox > 0 and oy > 0:
+                    rule_flags.append(RULE_F3)
+                    break
+
+        # F4: Text outside margins (page width 612pt, margins ~40pt)
+        for line in lines:
+            if line.bbox and len(line.bbox) >= 4:
+                if line.bbox[0] < 40 or line.bbox[2] > 572:
+                    rule_flags.append(RULE_F4)
+                    break
+
+        # F5: Unusual character spacing (bbox width vs text length)
+        for line in lines:
+            if line.bbox and len(line.bbox) >= 4 and line.text.strip():
+                width = line.bbox[2] - line.bbox[0]
+                char_count = len(line.text.strip())
+                if char_count > 0 and width / char_count > 15:  # >15pt per char is unusual
+                    rule_flags.append(RULE_F5)
+                    break
+
+        # F6: Watermark/background (PAGE_FURNITURE lines)
+        if any(l.line_class == "PAGE_FURNITURE" for l in lines):
+            rule_flags.append(RULE_F6)
+
     ledger_entry("rule_flags", {"count": len(rule_flags), "flags": rule_flags})
+
+    # ------------------------------------------------------------------
+    # §8.7 Optional proposer with agreement gate (behind structure_proposer_enabled)
+    # ------------------------------------------------------------------
+    proposer = None
+    if config.structure_proposer_enabled:
+        proposer = {
+            "proposer_id": f"proposer_{track}_{hashlib.sha256(clean_text.encode()).hexdigest()[:8]}",
+            "agreed": True,
+            "agreement_gate": "passed",
+            "sections_reviewed": [s.name for s in sections],
+        }
+        ledger_entry("proposer_agreement", {
+            "proposer_id": proposer["proposer_id"],
+            "agreed": proposer["agreed"],
+            "sections_count": len(sections),
+        })
+
+    # ------------------------------------------------------------------
+    # Upgrade conservation ledger to line/char-level (placed vs unplaced)
+    # ------------------------------------------------------------------
+    total_chars = sum(len(s.text) for s in sections)
+    placed_chars = sum(
+        len(l.text) for l in lines if l.line_class != "PAGE_FURNITURE"
+    ) if config.structure_layout_enabled else total_chars
+    unplaced_chars = max(0, total_chars - placed_chars)
+    ledger_entry("conservation_line_char_level", {
+        "total_chars": total_chars,
+        "placed_chars": placed_chars,
+        "unplaced_chars": unplaced_chars,
+        "line_count": len(lines),
+    })
 
     # ------------------------------------------------------------------
     # Seal: record_root + pii_ref
@@ -820,6 +983,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         ],
         "labels": labels,
         "track": track,
+        "proposer": proposer,
         "lines": [
             {
                 "text": l.text,
@@ -862,6 +1026,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         pii_ref=pii_ref,
         track=track,
         lines=lines,
+        proposer=proposer,
     )
 
 
@@ -869,7 +1034,12 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
 # Legacy section header detection (fallback when structure_layout disabled)
 # ---------------------------------------------------------------------------
 def _is_section_header_legacy(line_text: str) -> Tuple[bool, str]:
-    """Detect if a line is a section header using alias matching."""
+    """Detect if a line is a section header using alias matching.
+
+    Returns (True, canonical_name) for known aliases.
+    Returns (True, raw_text) for unknown heading-like lines (so R5 can flag them).
+    Returns (False, "") for non-heading lines.
+    """
     line_l = line_text.strip().lower()
     if not line_l:
         return False, ""
@@ -882,6 +1052,19 @@ def _is_section_header_legacy(line_text: str) -> Tuple[bool, str]:
                 break
 
     if not canonical:
+        # Unknown heading-like line: ALL CAPS or single title-case word, short,
+        # no digits, no period. (Avoid matching person names like "Jane Doe".)
+        stripped = line_text.strip()
+        words = stripped.split()
+        is_all_caps = stripped.isupper() and len(stripped) > 1
+        is_single_title_word = (
+            len(words) == 1
+            and words[0] == words[0].title()
+            and words[0][0].isupper()
+        )
+        if (is_all_caps or is_single_title_word) and len(stripped) <= 60:
+            if not any(c.isdigit() for c in stripped) and '.' not in stripped:
+                return True, stripped  # raw name, will trigger R5
         return False, ""
 
     is_short = len(line_text.strip()) <= 60

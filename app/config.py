@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import List
 
 import yaml
 
@@ -43,6 +44,12 @@ class Config:
     structure_layout_enabled: bool = False
     heading_size_ratio: float = 1.2
     gap_ratio: float = 1.5
+    structure_proposer_enabled: bool = False
+    # Stage 5 normalisation (Section 9)
+    normalise_jd_enabled: bool = False
+    negative_pairs: List[List[str]] = field(default_factory=list)
+    # Independent verifier (Section 4.5)
+    verifier_enabled: bool = False
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Config":
@@ -85,6 +92,10 @@ class Config:
             structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
             heading_size_ratio=float(data.get("heading_size_ratio", 1.2)),
             gap_ratio=float(data.get("gap_ratio", 1.5)),
+            structure_proposer_enabled=bool(data.get("structure_proposer_enabled", False)),
+            normalise_jd_enabled=bool(data.get("normalise_jd_enabled", False)),
+            negative_pairs=data.get("negative_pairs", []),
+            verifier_enabled=bool(data.get("verifier_enabled", False)),
         )
 
     def weight(self, rule_id: str) -> float:

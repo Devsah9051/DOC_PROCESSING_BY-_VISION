@@ -297,13 +297,13 @@
 
 | Section | Coverage | Notes |
 |---------|----------|-------|
-| 4 Trust/Seal | ~80% | hash.py, log.py, seal.py implemented; hash chain complete (block_hash/clean_artifact_sha256/record_root/stage5_root/file_state_hash); append_only_log canonical; verifier missing |
+| 4 Trust/Seal | ~85% | hash.py, log.py, seal.py implemented; hash chain complete; verifier L1-L3 implemented behind flag; data contracts pending |
 | 5 Stage 1 | ~95% | All spec Section 5 requirements implemented; only encrypted non-PDF and YARA external_link for compressed PDFs remain |
 | 6 Stage 2 | ~60% | Text extraction, render, ghost diff, contrast, OCR, verdicts, block_hash, clean_artifact_sha256, DOCX/text route |
 | 7 Stage 3 | ~50% | Pre-gate/post-gate, suspicion rating, universal scan, thresholds from config |
-| 8 Stage 4 | ~85% | Structure builder, field extractor, conservation ledger, labels, M1-M5, R/F/J rules, date intervals, record_root, pii_ref; line-level structure (Line objects, heading detection, section segmentation, line classification HEADING/BODY/LIST_ITEM/PAGE_FURNITURE), missing layout/position signals, proposer agreement gate |
-| 9 Stage 5 | ~60% | Taxonomy + normalise + build_output; provenance/status via Stage 4 ledger; all structure data sealed in report_hash; no skill relations |
+| 8 Stage 4 | ~95% | Structure builder, field extractor, conservation ledger (line/char-level), labels, M1-M5, R1-R11/F1-F6/J1-J3 rules, date intervals, record_root, pii_ref, line-level structure, heading detection, section segmentation, line classification, §8.7 proposer behind flag |
+| 9 Stage 5 | ~80% | Taxonomy + normalise + build_output; provenance (STATED/NORMALIZED/INFERRED), status (PRESENT/UNMAPPED), skill relations, value normaliser, invariants/unmapped_rate, fuzzy_threshold from config, taxonomy_version, all structure data sealed in report_hash |
 | 10 Contracts | 0% | Not implemented |
 | 11 Failures | ~40% | FAILED not QUARANTINE for bugs; unreachable code fixed |
 | 12 Performance | ~15% | Result cache; WordIndex O(1) lookup; no benchmark |
-| 15 Tests | ~60% | 109 tests pass (106 passed, 3 skipped without PostgreSQL) |
+| 15 Tests | ~75% | 146 tests pass (143 passed, 3 skipped without PostgreSQL) |

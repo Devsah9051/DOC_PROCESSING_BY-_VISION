@@ -138,12 +138,13 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_pipeline.py` | 22 tests — clean/corrupt/oversized/injection, hash stability, cache hit, DOCX/text end-to-end, versions/timings, normal resume with metadata links (CLEAN), JavaScript PDF (QUARANTINE), raw+sanitized hash seal attestation |
 | `tests/test_s2_verify.py` | 17 tests — font anomalies, injection, classification, verdict computation |
 | `tests/test_s3_govern.py` | 3 tests — pre-gate clean, post-gate clean, post-gate quarantine |
-| `tests/test_s4_structure.py` | 17 tests — sections, fields, date intervals, rule flags, labels, manipulation flags, JD track, sealed output, line-based segmentation, heading detection, line classification |
-| `tests/test_s5_normalise.py` | 4 tests — canonical skills, unknown skill, hash/seal, structure field changes report hash |
+| `tests/test_s4_structure.py` | 34 tests — sections, fields, date intervals, rule flags R1-R11, labels, manipulation flags M1-M5, JD track, sealed output, line-based segmentation, heading detection, line classification, R4/R5/R6/R7/R10, F1-F6, proposer, record_root stability |
+| `tests/test_s5_normalise.py` | 13 tests — canonical skills, unknown skill, hash/seal, structure field changes report hash, negative pairs (Java≠JavaScript, C≠C#), provenance tags (STATED/NORMALIZED/INFERRED), status (PRESENT/UNMAPPED), skill relations, unmapped rate, fuzzy-from-config, Stage 5 fields in report_hash |
+| `tests/test_verifier.py` | 6 tests — L1 integrity pass/fail, L2 reproduce, L3 non-PDF graceful, verify_all runs L1 |
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 116 tests (113 passed, 3 skipped without PostgreSQL).**
+**Total: 146 tests (143 passed, 3 skipped without PostgreSQL).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -159,7 +160,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | Malware scanner daemon deployment | `app/scanner.py` | scan_enabled defaults to false; set to true in production |
 | YARA external_link rule for PDFs | `app/scanner.py` | Limited — compressed PDF streams hide URLs from string matching; external_link is Medium severity (stripped by CDR, not blocked) |
 | Encrypted PDF detection | `app/scanner.py` | pikepdf PasswordError detection; non-PDF encrypted files not detected |
-| Independent verifier (Level 1-3) | Not implemented | Section 4.5 — stub only |
+| Independent verifier (Level 1-3) | `app/verifier.py` | IMPLEMENTED — L1 integrity (recompute hash + verify seal), L2 reproduce (re-run Stages 4-5), L3 re-read (re-run Stage 2). Gated behind `verifier_enabled=false`. |
 | Data contracts (Section 10) | Not implemented | Section 10 — not started |
 
 ---
@@ -351,5 +352,88 @@ If Stage 4 structure causes issues:
 ---
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 109 (106 passed, 3 skipped without PostgreSQL)
+**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+
+---
+
+## Decision ADR-023: Stage 4 — Complete Rule/Flag Wiring (Section 8.4-8.5)
+
+**Status:** Implemented  
+**Scope:** `stages/s4_structure.py`, `app/schemas.py`, `app/config.py`, `config/config.yaml`
+
+### New rules wired (additive, behind existing flags where applicable)
+| Rule | Description | Implementation |
+|------|-------------|----------------|
+| R4 | Out-of-order sections | Section order index comparison; flags when sections appear out of canonical order |
+| R5 | Unknown section | Section name not in canonical alias list |
+| R6 | Invalid email format | Loose email pattern (`@` present) that doesn't match strict EMAIL_RE |
+| R7 | Invalid phone format | Loose phone pattern (6+ digits with separators) that doesn't match strict PHONE_RE |
+| R10 | Employment gap > 6 months | Gap between consecutive date interval starts > 180 days |
+
+### New formatting rules (F1-F6, behind `structure_layout_enabled`)
+| Rule | Description |
+|------|-------------|
+| F1 | Mixed date formats in date intervals |
+| F2 | Inconsistent header font sizes (heading lines with different size_max) |
+| F3 | Overlapping text blocks (word bboxes overlap) |
+| F4 | Text outside margins (x0 < 40 or x1 > 572 on 612pt page) |
+| F5 | Unusual character spacing (width/char > 15pt) |
+| F6 | Watermark/background (PAGE_FURNITURE lines present) |
+
+### New manipulation flags (M4, M5)
+| Flag | Description | Source |
+|------|-------------|--------|
+| M4 | Invisible-but-extracted | Word flag `not_visible` or `invisible` (not `hidden`) |
+| M5 | Anomalous font map | Word flag `font_anomaly` or `anomalous_font` |
+
+### Config
+- `structure_proposer_enabled` (default false) — §8.7 optional proposer with agreement gate
+- Conservation ledger upgraded to line/char-level (placed vs unplaced)
+
+All new fields included in `record_payload` → `record_root` → `report_hash` with rounded floats.
+
+---
+
+## Decision ADR-024: Stage 5 — Normalisation with Provenance, Status, Relations (Section 9)
+
+**Status:** Implemented  
+**Scope:** `stages/s5_normalise.py`, `app/schemas.py`, `app/config.py`, `config/config.yaml`, `config/taxonomy.yaml`
+
+### Features
+| Feature | Description | Config |
+|---------|-------------|--------|
+| Negative pairs | Java≠JavaScript, C≠C# blocklist | `negative_pairs` in config.yaml |
+| Provenance tags | STATED (exact/alias match), NORMALIZED (fuzzy match), INFERRED (unknown) | `config.fuzzy_threshold` |
+| Status | PRESENT (in taxonomy), UNMAPPED (not in taxonomy) | — |
+| Skill relations | From taxonomy `related` field | — |
+| Value normaliser | Units: years, months, percent, usd, date | `normalise_jd_enabled` (default false) |
+| Invariants | One canonical per token, unmapped rate tracked | — |
+| Taxonomy version | Recorded in output | `taxonomy_version` field |
+
+### Config
+- `normalise_jd_enabled` (default false) — JD track value normalisation
+- `negative_pairs` — list of [a, b] pairs that block each other
+- `verifier_enabled` (default false) — independent verifier gate
+
+All new fields included in `compute_report_hash` so the seal attests to them.
+
+---
+
+## Decision ADR-025: Independent Verifier (Section 4.5)
+
+**Status:** Implemented  
+**Scope:** `app/verifier.py` (new file), `app/config.py`, `config/config.yaml`
+
+### Verification levels
+| Level | Description | Gate |
+|-------|-------------|------|
+| L1 Integrity | Recompute report_hash from output, compare with stored; verify seal signature | `verifier_enabled` |
+| L2 Reproduce | Re-run Stages 4-5 on stored data, compare report_hash | `verifier_enabled` |
+| L3 Re-read | Re-run Stage 2 verify on original bytes, compare clean_artifact_sha256 | `verifier_enabled` |
+
+All levels behind `verifier_enabled=false` (default). New file only; no existing code modified.
+
+**Last Updated:** 2026-11-28  
+**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+
 

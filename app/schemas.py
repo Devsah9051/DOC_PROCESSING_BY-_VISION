@@ -127,6 +127,12 @@ class Phase1Output(BaseModel):
     structure_date_intervals: List[DateInterval] = []
     structure_conservation_ledger: List[Dict] = []
     structure_track: Optional[str] = None
+    structure_proposer: Optional[Dict] = None  # §8.7 proposer agreement
+    # Stage 5 normalisation output (Section 9)
+    taxonomy_version: Optional[str] = None
+    negative_pairs_applied: List[List[str]] = []
+    unmapped_rate: Optional[float] = None
+    invariants: Optional[Dict] = None
 
 
 class IntakeResult(BaseModel):
@@ -237,6 +243,7 @@ class StructureResult(BaseModel):
     pii_ref: str = ""
     track: str = "resume"
     lines: List[Line] = []  # line-level structure (Section 8.8)
+    proposer: Optional[Dict] = None  # §8.7 proposer agreement (when structure_proposer_enabled)
 
 
 # Rule family constants (Section 8.4)

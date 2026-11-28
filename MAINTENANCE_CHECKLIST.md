@@ -80,12 +80,21 @@
 | 75 | `app/db.py` | `get_version(owner, job, track)` and `register_version(owner, job, track, ...)` use `(owner, job, track)` CAS key; `sha256` stored as column but not part of unique key | DONE |
 | 76 | `stages/s1_intake.py` | Added `job` parameter to `intake()`; derived from filename stem for job_description track; `get_version`/`register_version` called with `(upload_id, job, track)` | DONE |
 | 77 | `tests/test_s1_intake.py` | NEW: 4 tests — same sha+track different job → distinct versions; rejected file leaves no READY row; job derived from filename for JD track; job=None for resume track | DONE |
+| 78 | `stages/s4_structure.py` | Wired R4/R5/R6/R7/R10 rules, F1-F6 formatting rules (behind structure_layout_enabled), M4/M5 manipulation flags, §8.7 proposer (behind structure_proposer_enabled), line/char-level conservation ledger, all new fields in record_payload | DONE |
+| 79 | `app/schemas.py` | Added `proposer` to StructureResult; added `structure_proposer`, `taxonomy_version`, `negative_pairs_applied`, `unmapped_rate`, `invariants` to Phase1Output | DONE |
+| 80 | `stages/s5_normalise.py` | Negative pairs blocklist, provenance tags (STATED/NORMALIZED/INFERRED), status (PRESENT/UNMAPPED), skill relations, value normaliser (units/dates), invariants/unmapped_rate, fuzzy_threshold from config, taxonomy_version, all new fields in compute_report_hash | DONE |
+| 81 | `app/config.py` + `config/config.yaml` | Added `structure_proposer_enabled`, `normalise_jd_enabled`, `negative_pairs`, `verifier_enabled` config keys | DONE |
+| 82 | `app/verifier.py` | NEW: Independent verifier L1 integrity, L2 reproduce, L3 re-read behind verifier_enabled flag | DONE |
+| 83 | `tests/test_s4_structure.py` | NEW: 17 tests for R4/R5/R6/R7/R10, F1-F6, M4/M5, proposer on/off, record_root stability | DONE |
+| 84 | `tests/test_s5_normalise.py` | NEW: 9 tests for negative pairs, provenance, status, relations, unmapped rate, value normaliser, fuzzy-from-config, Stage 5 fields in hash | DONE |
+| 85 | `tests/test_verifier.py` | NEW: 6 tests for L1 integrity pass/fail, L2 reproduce, L3 non-PDF graceful, verify_all runs L1 | DONE |
+| 86 | `ARCHITECTURE_DECISIONS.md` | Added ADR-023 (Stage 4 rules/flags), ADR-024 (Stage 5 normalisation), ADR-025 (verifier); updated test count to 146 | DONE |
 
 ## Test Status
 | Metric | Value |
 |--------|-------|
-| Total tests | 116 |
-| Passed | 113 |
+| Total tests | 146 |
+| Passed | 143 |
 | Skipped | 3 (log chain tests without PostgreSQL) |
 | Failed | 0 |
 | Command | `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest` |

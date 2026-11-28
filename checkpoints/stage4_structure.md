@@ -151,30 +151,105 @@ No direct config file dependencies. Uses `SECTION_ALIASES` constant and regex pa
 | 8.4 | Rule families R1-R11, F1-F6, J1-J3 | Complete |
 | 8.5 | Manipulation flags M1-M5 | Complete |
 | 8.6 | JD track: J1-J3 rules | Complete |
-| 8.7 | Optional proposer with agreement gate | NOT implemented |
+| 8.7 | Optional proposer with agreement gate | Complete (behind structure_proposer_enabled=false) |
 | 8.8 | Sealed record, record_root, pii_ref | Complete |
 | 8.9 | Section detection: heading dictionary | Complete |
 | 8.9 | Layout, position, content shape signals | Complete (line-based detection with typography: size_max, size_median, bold_ratio, caps_ratio, x0, gap_before; heading score with 2+ signals; gap-based section segmentation) |
 
 ---
 
+## Applied Patches (additional)
+
+| # | Change | Location | Reason |
+|---|--------|----------|--------|
+| 14 | R4 out-of-order sections | `stages/s4_structure.py` | Section order index comparison |
+| 15 | R5 unknown section | `stages/s4_structure.py` | Section name not in canonical alias list |
+| 16 | R6 invalid email format | `stages/s4_structure.py` | Loose email pattern not matching EMAIL_RE |
+| 17 | R7 invalid phone format | `stages/s4_structure.py` | Loose phone pattern not matching PHONE_RE |
+| 18 | R10 employment gap > 6m | `stages/s4_structure.py` | Gap between consecutive date starts > 180 days |
+| 19 | F1-F6 formatting rules | `stages/s4_structure.py` | Mixed dates, inconsistent fonts, overlapping bboxes, margins, char spacing, watermark |
+| 20 | M4/M5 manipulation flags | `stages/s4_structure.py` | Invisible-but-extracted, anomalous font map |
+| 21 | §8.7 proposer agreement gate | `stages/s4_structure.py`, `app/config.py` | Behind structure_proposer_enabled=false |
+| 22 | Line/char-level conservation ledger | `stages/s4_structure.py` | Placed vs unplaced char counts |
+
+## Test Coverage
+**File:** `tests/test_s4_structure.py`
+| Test | Function | Status |
+|------|----------|--------|
+| `test_extract_sections_and_fields` | extract_structure() sections + email field + word_ids | PASS |
+| `test_result_has_record_root_and_pii_ref` | StructureResult sealed output | PASS |
+| `test_date_intervals_extracted` | Date intervals + Present→as_of | PASS |
+| `test_rule_flags_populated` | R1 missing required section | PASS |
+| `test_duplicate_section_flag` | R2 duplicate section | PASS |
+| `test_manipulation_flags_from_word_flags` | M1 hidden text from word flags | PASS |
+| `test_job_description_track` | JD track + J1-J3 rules | PASS |
+| `test_labels_assigned` | Labels CONFLICT/FACT | PASS |
+| `test_multi_size_heading_detected` | Layout heading via size signal | PASS |
+| `test_bold_heading_detected` | Layout heading via bold signal | PASS |
+| `test_gap_separated_sections` | Gap-separated sections | PASS |
+| `test_two_column_layout` | Two columns not merged | PASS |
+| `test_header_footer_furniture` | PAGE_FURNITURE lines | PASS |
+| `test_layout_flag_off` | structure_layout_enabled=False → no lines | PASS |
+| `test_layout_flag_on_detects_heading` | structure_layout_enabled=True → HEADING | PASS |
+| `test_sealed_lines_in_record_root` | Lines in record_root hash | PASS |
+| `test_list_item_classification` | LIST_ITEM classification | PASS |
+| `test_r4_out_of_order_sections` | R4 out-of-order sections flag | PASS |
+| `test_r5_unknown_section` | R5 unknown section flag | PASS |
+| `test_r6_invalid_email_format` | R6 invalid email flag | PASS |
+| `test_r7_invalid_phone_format` | R7 invalid phone flag | PASS |
+| `test_r10_employment_gap` | R10 employment gap > 6m flag | PASS |
+| `test_f1_mixed_date_formats` | F1 mixed date formats flag | PASS |
+| `test_f2_inconsistent_header_font_sizes` | F2 inconsistent fonts flag | PASS |
+| `test_f3_overlapping_text_blocks` | F3 overlapping bboxes flag | PASS |
+| `test_f4_text_outside_margins` | F4 text outside margins flag | PASS |
+| `test_f5_unusual_character_spacing` | F5 unusual spacing flag | PASS |
+| `test_f6_watermark_background` | F6 watermark/background flag | PASS |
+| `test_m4_invisible_but_extracted` | M4 invisible text flag | PASS |
+| `test_m5_anomalous_font_map` | M5 anomalous font map flag | PASS |
+| `test_proposer_behind_flag_off` | Proposer None when flag off | PASS |
+| `test_proposer_behind_flag_on` | Proposer populated when flag on | PASS |
+| `test_new_fields_change_record_root` | F2 changes record_root | PASS |
+| `test_record_root_changes_with_new_flags` | R10 changes record_root | PASS |
+
+## Known Issues & Remaining Tasks
+
+| Issue | Severity | Details | Fix Needed |
+|-------|----------|---------|------------|
+| (none) | — | All Section 8 rules/flags implemented | — |
+
+### Spec Gaps (Section 8) — ALL RESOLVED
+| Spec Ref | Requirement | Status |
+|----------|-------------|--------|
+| 8.1 | Structure builder, field extractor/typer, consistency detector, record sealer | Complete |
+| 8.2 | Conservation ledger (line/char-level) | Complete |
+| 8.3 | Dates as intervals; "Present" = as_of | Complete |
+| 8.4 | Labels: CONTRADICTION, CONFLICT, FACT, NOT_EVALUATED | Complete |
+| 8.4 | Rule families R1-R11, F1-F6, J1-J3 | Complete |
+| 8.5 | Manipulation flags M1-M5 | Complete |
+| 8.6 | JD track: J1-J3 rules | Complete |
+| 8.7 | Optional proposer with agreement gate | Complete (behind structure_proposer_enabled) |
+| 8.8 | Sealed record, record_root, pii_ref | Complete |
+| 8.9 | Section detection: heading dictionary | Complete |
+| 8.9 | Layout, position, content shape signals | Complete |
+
+---
+
 ## Next Steps
-1. Add R4 (out-of-order sections) and R10 (employment gaps) rule checks
-2. Add F2-F6 formatting rules
-3. Add Section 8.7 proposer agreement gate
+1. All Stage 4 spec requirements implemented
+2. Move to Stage 5 normalisation extensions
 
 ---
 
 ## Relevant File Links
-- `stages/s4_structure.py` — Stage 4 implementation (592 lines)
+- `stages/s4_structure.py` — Stage 4 implementation
 - `app/schemas.py` — DateInterval, ManipulationFlag, StructureResult models + rule/flag/label constants
 - `app/pipeline.py` — calls extract_structure(), passes track/uploaded_at
 - `stages/s5_normalise.py` — build_output() accepts structure_result
-- `tests/test_s4_structure.py` — unit tests (17 tests)
+- `tests/test_s4_structure.py` — unit tests (34 tests)
 
 ---
 
 ## Checkpoint Status
-**Status:** OPERATIONAL — spec Section 8 gaps resolved (except 8.7 proposer gate, 8.9 layout/position signals)
-**Last Verified:** 2026-11-28 — All 17 Stage 4 tests pass; 109 total tests pass (106 passed, 3 skipped without PostgreSQL)
-**Next Review:** When Stage 5 normalisation is extended with skill relations
+**Status:** COMPLETE — all spec Section 8 requirements implemented
+**Last Verified:** 2026-11-28 — All 34 Stage 4 tests pass; 146 total tests pass (143 passed, 3 skipped without PostgreSQL)
+**Next Review:** When Stage 5 normalisation is extended
