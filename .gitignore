@@ -15,6 +15,7 @@ env/
 .env
 .env.local
 .env.production
+frontend/.env
 
 # IDE
 .vscode/
@@ -28,3 +29,6 @@ Thumbs.db
 
 # pytest cache
 .pytest_cache/
+
+# Node dependencies
+frontend/node_modules/

@@ -95,12 +95,25 @@ python scripts/benchmark.py
 ```
 EGCA WORKING/
 ├── config/              ← config.yaml, taxonomy.yaml
-├── app/                ← main.py, config.py, schemas.py, db.py, seal.py, pipeline.py, scanner.py
+├── app/                ← main.py, config.py, schemas.py, db.py, seal.py, pipeline.py, scanner.py, verifier.py, jobs.py, hash.py, log.py
 ├── stages/             ← s1_intake.py, s2_verify/ (rules, render, ocr, verdict), s3_govern.py, s4_structure.py, s5_normalise.py
-├── tests/              ← conftest.py, test_pipeline.py, test_s1_intake.py, test_s2_verify.py, test_s3_govern.py, test_s4_structure.py, test_s5_normalise.py, test_scanner.py, test_seal.py, test_log_chain.py
-├── scripts/            ← init_db.py, benchmark.py
+├── frontend/           ← React + TypeScript + Tailwind UI (Vite, port 5173)
+├── tests/              ← conftest.py, test_pipeline.py, test_s1_intake.py, test_s2_verify.py, test_s3_govern.py, test_s4_structure.py, test_s5_normalise.py, test_scanner.py, test_seal.py, test_log_chain.py, test_verifier.py
+├── scripts/            ← init_db.py, benchmark.py, setup_docker_postgres.sh
 ├── .env.example
 ├── pyproject.toml
+├── frontend/
+│   ├── package.json
+│   ├── vite.config.ts
+│   ├── tailwind.config.js
+│   └── src/
+│       ├── main.tsx, App.tsx, index.css
+│       ├── components/   ← UploadIcon, FileCard, StageTracker, ResultView, AuditLog, LabelBadge, EmptyState, ErrorState
+│       ├── lib/          ← api.ts, sse.ts
+│       ├── store/        ← useJobStore.ts (Zustand)
+│       ├── types/        ← index.ts
+│       └── utils/        ← format.ts, labels.ts
+├── checkpoints/        ← stage*.md checkpoint logs
 └── README.md
 ```
 
@@ -114,3 +127,56 @@ See test output from step 7. Performance varies with hardware and PDF content. F
 - Personal-data retention: resumes stored in audit log; TTL cleanup recommended via `python scripts/init_db.py --cleanup`
 - PaddleOCR model download required for OCR path (first run may be slow)
 - CDR PDF reconstruction renders at 200 DPI which may increase file size for image-heavy documents; text layer is destroyed (image-only output)
+
+## Frontend (React + TypeScript + Tailwind)
+The UI lives in `frontend/` and calls the FastAPI backend directly (no proxy) on `http://localhost:8000`.
+
+### Tech stack
+- Vite + React 18 + TypeScript
+- Tailwind CSS (colorblind-safe brand/ink/rose/emerald/amber/purple/blue scales)
+- Zustand state store (`useJobStore`)
+- SSE for live per-sub-task events (`EventSource`)
+- CORS enabled on backend for `http://localhost:5173`
+
+### Run
+```bash
+# Backend (one terminal)
+DATABASE_URL=postgresql://postgres:password@localhost:5432/egca SEAL_KEY=... \
+  PYTHONPATH=. .venv/bin/python -m uvicorn app.main:app --port 8000
+
+# Frontend (another terminal)
+cd frontend
+npm run dev        # http://localhost:5173
+npm run build      # production build (dist/)
+```
+
+### Three phases
+- **IDLE** — centered upload icon/dropzone only
+- **PROCESSING** — left `FileCard` (name, size, type, SHA-256 copy, progress, cancel) + right sticky live stage tracker (5 stages × sub-tasks, pending→running→done/failed with ms, expandable output preview)
+- **COMPLETE** — full-width results with tabs (Summary, Sections, Fields, Tokens, Structure, Audit Log, Raw JSON); inferred-info labels with provenance/status colors + legend
+- **ERROR** — failed stage + reason + retry
+
+### API endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/health` | GET | Health check |
+| `/upload` | POST | Accept file, start pipeline job, return `job_id` |
+| `/jobs/{id}/events` | GET | SSE stream of per-sub-task events |
+| `/jobs/{id}/result` | GET | Final `Phase1Output` |
+| `/audit/log` | GET | Append-only audit log chain + `chain_verified` |
+
+### Config additions
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `structure_layout_enabled` | false | Enable line-based structure detection (ADR-020) |
+| `structure_proposer_enabled` | false | Enable §8.7 proposer agreement gate |
+| `normalise_jd_enabled` | false | Enable JD track value normalisation |
+| `negative_pairs` | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
+| `verifier_enabled` | false | Enable independent verifier L1-L3 (ADR-025) |
+
+## Test Count
+**146 tests** (143 passed, 3 skipped without PostgreSQL).
+
+```bash
+DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest
+```
