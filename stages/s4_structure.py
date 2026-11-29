@@ -1130,6 +1130,61 @@ def _build_content_tree(
             ))
 
     return content
+# ---------------------------------------------------------------------------
+# Manipulation flag mapping (Section 8.5) - P2: one flag per family per word
+# ---------------------------------------------------------------------------
+# Stage 2 word flags are rule ids (INVISIBLE_OPACITY, COVERED_BY_SHAPE, ...);
+# legacy lower-case free-text flags ("invisible", "hidden", ...) still map.
+_M_FAMILIES = [
+    # (flag id, severity, evidence verb, exact Stage 2 rule ids, legacy substrings)
+    (FLAG_M1, "High", "hidden by styling",
+     {"INVISIBLE_OPACITY", "INVISIBLE_RENDER_MODE", "HIDDEN_TEXT", "TINY_FONT"}, ("invisible", "hidden")),
+    (FLAG_M2, "High", "has a remapped / anomalous glyph",
+     {"FONT_ANOMALY", "PRIVATE_USE", "GARBLED"}, ("remap", "glyph")),
+    (FLAG_M3, "High", "is overlapped / covered",
+     {"COVERED_BY_SHAPE"}, ("overlap", "covered")),
+    (FLAG_M4, "Medium", "is extracted but not visible",
+     {"NOT_VISIBLE", "OFF_PAGE", "UNCORROBORATED_NOT_VISIBLE"}, ("not_visible", "off_page")),
+    (FLAG_M5, "High", "has an anomalous font map",
+     {"ANOMALOUS_FONT_MAP"}, ("anomalous_font", "font_anomaly")),
+]
+_M_RULE_IDS: Set[str] = set().union(*(fam[3] for fam in _M_FAMILIES))
+
+
+def _manipulation_flags_for_word(wr) -> List[ManipulationFlag]:
+    """Map a word's Stage 2 flags to M1-M5 with no double counting: each family
+    fires at most once per word, and M4 (not visible) is not added when the
+    same word is already M1 (hidden by styling)."""
+    raw = [str(f) for f in (getattr(wr, "flags", None) or [])]
+    out: List[ManipulationFlag] = []
+    fired: Set[str] = set()
+    for flag_id, severity, verb, rule_ids, legacy in _M_FAMILIES:
+        hit = next(
+            (f for f in raw if f in rule_ids or (
+                f not in _M_RULE_IDS  # legacy free-text flags only
+                and any(sub in f.lower() for sub in legacy)
+                and not (flag_id == FLAG_M1 and "not_visible" in f.lower())
+            )),
+            None,
+        )
+        if hit is None:
+            continue
+        if flag_id == FLAG_M4 and FLAG_M1 in fired:
+            continue  # same hidden word: count once (M1)
+        if flag_id == FLAG_M2 and FLAG_M5 in fired:
+            continue
+        fired.add(flag_id)
+        out.append(ManipulationFlag(
+            flag_id=flag_id,
+            rule_id=flag_id,
+            evidence=f"Word '{wr.text}' {verb} ({hit})",
+            severity=severity,
+            bbox=list(wr.bbox),
+            word_ids=[wr.word_id],
+        ))
+    return out
+
+
 def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None, flag_records=None) -> StructureResult:
     """Extract structured data from clean text + word records.
 
@@ -1425,56 +1480,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     # used only for manipulation evidence; structure uses word_records only.
     _mf_records = flag_records if flag_records is not None else word_records
     for wr in _mf_records:
-        for flag in wr.flags:
-            if "invisible" in flag.lower() or "hidden" in flag.lower():
-                manipulation_flags.append(ManipulationFlag(
-                    flag_id=FLAG_M1,
-                    rule_id=FLAG_M1,
-                    evidence=f"Word '{wr.text}' flagged as {flag}",
-                    severity="High",
-                    bbox=list(wr.bbox),
-                    word_ids=[wr.word_id],
-                ))
-            elif "remap" in flag.lower() or "glyph" in flag.lower():
-                manipulation_flags.append(ManipulationFlag(
-                    flag_id=FLAG_M2,
-                    rule_id=FLAG_M2,
-                    evidence=f"Word '{wr.text}' has remapped glyph",
-                    severity="High",
-                    bbox=list(wr.bbox),
-                    word_ids=[wr.word_id],
-                ))
-            elif "overlap" in flag.lower():
-                manipulation_flags.append(ManipulationFlag(
-                    flag_id=FLAG_M3,
-                    rule_id=FLAG_M3,
-                    evidence=f"Word '{wr.text}' has overlapping bbox",
-                    severity="High",
-                    bbox=list(wr.bbox),
-                    word_ids=[wr.word_id],
-                ))
-            elif "font_anomaly" in flag.lower() or "anomalous_font" in flag.lower():
-                manipulation_flags.append(ManipulationFlag(
-                    flag_id=FLAG_M5,
-                    rule_id=FLAG_M5,
-                    evidence=f"Word '{wr.text}' has anomalous font mapping",
-                    severity="High",
-                    bbox=list(wr.bbox),
-                    word_ids=[wr.word_id],
-                ))
-
-    # M4: Invisible-but-extracted (text present but flagged invisible/not_visible)
-    for wr in _mf_records:
-        for flag in wr.flags:
-            if "not_visible" in flag.lower() or ("invisible" in flag.lower() and "hidden" not in flag.lower()):
-                manipulation_flags.append(ManipulationFlag(
-                    flag_id=FLAG_M4,
-                    rule_id=FLAG_M4,
-                    evidence=f"Word '{wr.text}' extracted but flagged {flag}",
-                    severity="Medium",
-                    bbox=list(wr.bbox),
-                    word_ids=[wr.word_id],
-                ))
+        for mf in _manipulation_flags_for_word(wr):
+            manipulation_flags.append(mf)
 
     ledger_entry("manipulation_flags", {"count": len(manipulation_flags)})
 
@@ -1634,15 +1641,36 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     # ------------------------------------------------------------------
     proposer = None
     if config.structure_proposer_enabled:
+        # P2: an independent proposer (alias-only segmentation over clean_text)
+        # is compared with the primary segmentation; agreement is computed,
+        # never hard-coded.
+        proposed = set()
+        for ln in clean_text.splitlines():
+            is_h, canon = _is_section_header_legacy(ln)
+            if is_h and canon in SECTION_ALIASES:
+                proposed.add(canon)
+        primary = {s.name for s in sections if s.name in SECTION_ALIASES and s.heading_line_id is not None}
+        if not primary:
+            primary = {s.name for s in sections if s.name in SECTION_ALIASES and s.line_class == "HEADING"}
+        union = proposed | primary
+        agreement = round(len(proposed & primary) / len(union), 3) if union else 1.0
+        threshold = float(getattr(config, "proposer_agreement_threshold", 0.8))
+        agreed = agreement >= threshold
         proposer = {
             "proposer_id": f"proposer_{track}_{hashlib.sha256(clean_text.encode()).hexdigest()[:8]}",
-            "agreed": True,
-            "agreement_gate": "passed",
+            "agreed": agreed,
+            "agreement": agreement,
+            "threshold": round(threshold, 3),
+            "agreement_gate": "passed" if agreed else "failed",
             "sections_reviewed": [s.name for s in sections],
+            "proposer_sections": sorted(proposed),
+            "only_in_primary": sorted(primary - proposed),
+            "only_in_proposer": sorted(proposed - primary),
         }
         ledger_entry("proposer_agreement", {
             "proposer_id": proposer["proposer_id"],
             "agreed": proposer["agreed"],
+            "agreement": agreement,
             "sections_count": len(sections),
         })
 

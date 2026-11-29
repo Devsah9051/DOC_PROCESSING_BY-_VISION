@@ -133,11 +133,16 @@
 | 128 | `app/verifier.py` + `app/seal.py` | P0-7: L1 real hash + seal payload/public key, L2 real rebuild, L3 sanitized bytes | DONE |
 | 129 | `frontend/src/components/ContentTree.tsx` | P0-4b: Content Tree tab with empty state | DONE |
 | 130 | `ARCHITECTURE_DECISIONS.md` | Added ADR-036 (P0 fixes); test count 228 | DONE |
+| 131 | `stages/s3_govern.py` + `app/hash.py` | P1-9: pre-gate order, lifecycle states, shared parser_build_id cache key | DONE |
+| 132 | `stages/s4_structure.py` | P1-10/11/12: R8/R9/R10 + year ranges, honest ledger, exact word links | DONE |
+| 133 | `stages/s4_structure.py` | P2: M1-M5 mapping (no double count, M2/M3 fire), real proposer agreement | DONE |
+| 134 | `app/pipeline.py` + `app/config.py` | P2: structure_flags_feed_verdict (default off); single `_phase1_engine` for sync/async | DONE |
+| 135 | `ARCHITECTURE_DECISIONS.md` + `stage_5_normalise/README.md` | ADR-037; ADR-020 lines correction; content tree attestation; test count 253 | DONE |
 
 ## Test Status
 | Metric | Value |
 |--------|-------|
-| Total tests | 228 (225 passed, 3 skipped) |
+| Total tests | 253 (250 passed, 3 skipped) |
 | Passed | 208 |
 | Failed | 2 (pre-existing pipeline environment failures without full DB/OCR setup) |
 | Skipped | 0 |

@@ -46,6 +46,10 @@ class Config:
     gap_ratio: float = 1.5
     structure_proposer_enabled: bool = False
     structure_content_tree_enabled: bool = False
+    # P2: Stage 4/5 flags may lift the verdict (CLEAN->REVIEW only, ADR-032 cap)
+    structure_flags_feed_verdict: bool = False
+    # P2: proposer agreement threshold (Jaccard over canonical section names)
+    proposer_agreement_threshold: float = 0.8
     # Stage 5 normalisation (Section 9)
     normalise_jd_enabled: bool = False
     negative_pairs: List[List[str]] = field(default_factory=list)
@@ -123,6 +127,8 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
             gap_ratio=float(data.get("gap_ratio", 1.5)),
             structure_proposer_enabled=bool(data.get("structure_proposer_enabled", False)),
             structure_content_tree_enabled=bool(data.get("structure_content_tree_enabled", False)),
+            structure_flags_feed_verdict=bool(data.get("structure_flags_feed_verdict", False)),
+            proposer_agreement_threshold=float(data.get("proposer_agreement_threshold", 0.8)),
             normalise_jd_enabled=bool(data.get("normalise_jd_enabled", False)),
             negative_pairs=data.get("negative_pairs", []),
             verifier_enabled=bool(data.get("verifier_enabled", False)),

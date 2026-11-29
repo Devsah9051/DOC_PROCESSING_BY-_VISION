@@ -192,9 +192,11 @@ npm run build      # production build (dist/)
 | `normalise_jd_enabled` | false | Enable JD track value normalisation |
 | `negative_pairs` | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
 | `verifier_enabled` | false | Enable independent verifier L1-L3 per upload (ADR-025, ADR-036) |
+| `structure_flags_feed_verdict` | false | Stage 4/5 flags may lift CLEAN→REVIEW (never QUARANTINE) (ADR-037) |
+| `proposer_agreement_threshold` | 0.8 | Proposer agreement gate, Jaccard over section names (ADR-037) |
 
 ## Test Count
-**228 tests** (225 passed, 3 skipped).
+**253 tests** (250 passed, 3 skipped).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest

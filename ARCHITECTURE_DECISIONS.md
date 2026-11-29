@@ -144,7 +144,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 228 tests (225 passed, 3 skipped).**
+**Total: 253 tests (250 passed, 3 skipped).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -323,7 +323,7 @@ If Stage 4 structure causes issues:
 
 **Config keys:** `structure_layout_enabled` (true), `heading_size_ratio` (1.2), `gap_ratio` (1.5)
 
-**Output:** `SanitizedArtifact.lines` populated with line-level data; `record_root` hash includes line data rounded to 1 decimal/2 decimals for determinism
+**Output:** `StructureResult.lines` (Stage 4, `List[Line]`) populated with line-level data (corrected: `SanitizedArtifact` has no `lines` field); `record_root` hash includes line data rounded to 1 decimal/2 decimals for determinism
 
 ---
 
@@ -352,7 +352,7 @@ If Stage 4 structure causes issues:
 ---
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 228 (225 passed, 3 skipped)
+**Total Tests:** 253 (250 passed, 3 skipped)
 
 ---
 
@@ -434,7 +434,7 @@ All new fields included in `compute_report_hash` so the seal attests to them.
 All levels behind `verifier_enabled` (default false). When on, the pipeline runs L1-L3 per upload and appends a `VERIFIER_RESULT` log entry. New file only; no existing code modified.
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 228 (225 passed, 3 skipped)
+**Total Tests:** 253 (250 passed, 3 skipped)
 
 ---
 
@@ -466,7 +466,7 @@ All levels behind `verifier_enabled` (default false). When on, the pipeline runs
 `verify_pages()` reduced to ~95 lines: iterate pages → extract → rules → render/ghost/contrast → OCR gate → classify → injection scan → verdict → clean text → block hashes → return 9-tuple (signature unchanged).
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 228 (225 passed, 3 skipped)
+**Total Tests:** 253 (250 passed, 3 skipped)
 
 ---
 
@@ -498,7 +498,7 @@ All levels behind `verifier_enabled` (default false). When on, the pipeline runs
 | `ocr_batch_enabled` | true | Enable batch OCR mode |
 
 **Last Updated:** 2026-11-29  
-**Total Tests:** 228 (225 passed, 3 skipped)
+**Total Tests:** 253 (250 passed, 3 skipped)
 
 ---
 
@@ -665,3 +665,21 @@ Added `ContentTree` dataclass with `sections`, `fields`, `date_intervals`, `labe
 | P0-8 | Async path skipped scan/audit writes for BLOCKED/REJECTED/EXPIRED/FAILED | Shared `_audit()` / `_persist_blocked_scan()` used by sync and async paths. |
 
 All changes additive (new optional fields, new helpers, new params with defaults); no table/column/field/hybrid layer removed. Tests: `tests/test_p0_fixes.py`.
+
+## Decision ADR-037: P1/P2 Architecture-Review Fixes
+
+**Status:** Implemented
+**Scope:** `app/hash.py`, `app/pipeline.py`, `app/config.py`, `app/schemas.py`, `config/config.yaml`, `stages/s1_intake.py` (cache key only), `stages/s3_govern.py`, `stages/s4_structure.py`, `stages/s5_normalise.py`
+
+| # | Gap | Fix |
+|---|-----|-----|
+| P1-9 | Pre-gate returned on Medium findings before version/job checks; SUPERSEDED/ARCHIVED_INACTIVE became FAILED; sync dropped `version_seq`; cache written with `parser_build_id=""` | Medium → REVIEW only after version/job checks; `SUPERSEDED` / `ARCHIVED_INACTIVE` are sealed + audited lifecycle states (additive `VerdictStatus` values); sync passes `version_seq`; one `app.hash.parser_build_id(cfg)` (now includes structure/normalise flags) for cache read (S1, S3) and write (S5). |
+| P1-10 | Title-Case = heading; R10 start→start; R9 compared a sorted list; no year-only ranges; R8 used `date.today()` | Heading needs alias/size/bold; R10 = end → next start with overlap merging; R9 = per interval `end ≥ start`; ranges accept `YYYY`, `MM/YYYY`, French months, French "present" words; R8 relative to `as_of` (upload time), skipped without one (deterministic). |
+| P1-11 | Ledger clamped placed ≤ total; nothing ever unplaced | total = all lines; placed = lines that landed in a section; unplaced = furniture / dropped lines (+ `unplaced_line_indices`). |
+| P1-12 | `WordIndex` linked by substring ("java" → "javascript") | Exact, punctuation-insensitive word links only; multi-word needles link only if every part matches. |
+| P2 | M1+M4 double-counted the same hidden word; M2/M3 never fired | `_manipulation_flags_for_word()`: one flag per family per word; M4 suppressed when M1 already fired; `COVERED_BY_SHAPE`→M3, `FONT_ANOMALY`/`PRIVATE_USE`/`GARBLED`→M2; legacy free-text flags still map (incl. `font_anomaly`→M5). |
+| P2 | Stage 4/5 flags never reached the verdict | `_apply_structure_feed()` behind **`structure_flags_feed_verdict` (default false)**: M1-M5 and R8/R9 add Low findings and may lift CLEAN→REVIEW only (ADR-032 cap: never QUARANTINE; F1-F6 weigh 0); S5 negative-pair blocks add an Informational finding. Lifted verdict/file_state are sealed. |
+| P2 | Proposer hard-coded `agreed: True` | Independent alias-only proposer over `clean_text`, Jaccard agreement vs primary segmentation, gate at `proposer_agreement_threshold` (default 0.8); disagreements recorded (in `record_root`). Still behind `structure_proposer_enabled` (default false). |
+| P2 | Sync and async pipelines were two drifting copies | `_phase1_engine()` generator holds the whole flow once and yields a single Stage 2 request; `run_phase1` / `run_phase1_async` are thin drivers (`verify_pages` vs `await verify_pages_async`). Pure refactor, no flag: a flag would have meant keeping both copies (the drift). Side effect: async now honours the pre-gate cache hit like sync. Parity tests compare sealed output byte-for-byte. |
+
+Tests: `tests/test_p1_p2_fixes.py`. Total 253 tests (250 passed, 3 skipped).

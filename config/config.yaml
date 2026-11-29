@@ -78,6 +78,8 @@ heading_size_ratio: 1.2
 gap_ratio: 1.5
 structure_proposer_enabled: false
 structure_content_tree_enabled: true
+structure_flags_feed_verdict: false   # P2: M1-M5 / R8 / R9 may lift CLEAN->REVIEW (never QUARANTINE)
+proposer_agreement_threshold: 0.8     # P2: proposer agreement gate (Jaccard)
 
 # Stage 5 normalisation (Section 9)
 normalise_jd_enabled: false
