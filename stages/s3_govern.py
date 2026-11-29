@@ -4,7 +4,7 @@ from typing import Optional
 
 from app import db
 from app.config import config
-from app.hash import idem_hash, state_hash
+from app.hash import idem_hash, state_hash, domain_hash
 from app.log import append_log
 from app.schemas import (
     Verdict, FileState, Finding,
@@ -43,13 +43,29 @@ def compute_suspicion(findings: list[Finding]) -> tuple[float, str, list[str]]:
     total = 0.0
     rule_ids: list[str] = []
     # Cap per finding type to prevent a large harmless block from reaching QUARANTINE alone
-    type_caps: dict[str, int] = {}
+    type_caps: dict[str, int] = {
+        "INJECTION_STRONG": 1,
+        "INJECTION_WEAK": 5,
+        "TINY_FONT": 3,
+        "NOT_VISIBLE": 3,
+        "TEXT_SOURCE": 3,
+        "HIDDEN_TEXT": 1,
+        "MISMATCH": 3,
+        "SCAN_INFECTED": 1,
+        "CDR_APPLIED": 1,
+    }
+    type_counts: dict[str, int] = {}
     for f in findings:
         if f.severity in ("Informational",):
             continue  # weigh 0
+        rule_id = f.rule_id
+        cap = type_caps.get(rule_id, 3)
+        type_counts[rule_id] = type_counts.get(rule_id, 0) + 1
+        if type_counts[rule_id] > cap:
+            continue  # cap reached, skip additional instances
         w = _severity_to_weight(f.severity)
         total += w
-        rule_ids.append(f.rule_id)
+        rule_ids.append(rule_id)
 
     if total >= QUARANTINE_THRESHOLD:
         tier = "QUARANTINE"
@@ -71,11 +87,22 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
     t0 = time.time()
 
     # Idempotency key (Section 7.2, 4.1): SHA-256(egca/idem/v1 + 0x00 + version_id + ":" + parser_build_id)
-    parser_build_id = config.pipeline_version
+    # parser_build_id is a domain hash of all config values that affect parsing output.
+    parser_build_id = domain_hash("parser", {
+        "pipeline": getattr(config, "pipeline_version", "1.0.0"),
+        "rules": getattr(config, "rules_version", "1.0.0"),
+        "dpi": getattr(config, "dpi", 150),
+        "weights": dict(sorted(getattr(config, "weights", {}).items())),
+        "thresholds": {
+            "suspicious": getattr(config, "suspicious_score", 5.0),
+            "review": getattr(config, "review_threshold", 2.0),
+            "quarantine": getattr(config, "quarantine_threshold", 5.0),
+        },
+    })
     idem_key = idem_hash(upload_id, parser_build_id)
 
     # Check idempotency / result cache
-    cached = db.cache_get(sha256, config.pipeline_version, config.rules_version)
+    cached = db.cache_get(sha256, config.pipeline_version, config.rules_version, parser_build_id)
     if cached is not None:
         append_log("GATE_DECISION", {
             "upload_id": upload_id,
@@ -83,7 +110,7 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
             "decision": "CACHE_HIT",
             "idem_key": idem_key,
         })
-        return {"proceed": False, "reason": "cached_result_reused"}
+        return {"proceed": True, "reason": "cache_hit", "cached_output": cached}
 
     # Consider Stage 1 scan findings (synchronous scan + CDR already applied)
     # High-severity findings already blocked at Stage 1 (BLOCKED → QUARANTINE).
@@ -180,13 +207,16 @@ def govern_post(
             severity="Medium",
         ))
 
-    # Suspicion rating (Section 7.4)
+    # Stage 3 is the sole tier authority: tier comes from compute_suspicion over
+    # consolidated findings (Verdict.findings), not from Stage 2's verdict.status.
     total, tier, rule_ids = compute_suspicion(findings)
 
     # Parse status from verdict (Stage 2 sets parse status)
     parse_status = "PARSED"
     if verdict.status == "QUARANTINE":
         parse_status = "PARSE_FAILED"
+    elif tier == "REVIEW":
+        parse_status = "REVIEW_HOLD"
 
     # Build file state (Section 4.2)
     file_state = FileState(
@@ -209,6 +239,10 @@ def govern_post(
             severity="Low",
         ))
         total, tier, rule_ids = compute_suspicion(findings)
+        # Recompute tier after near-dup finding
+        file_state.risk_tier = tier
+        file_state.parse_status = "PARSE_FAILED" if tier == "QUARANTINE" else "REVIEW_HOLD"
+        fs_hash = state_hash(file_state.model_dump())
 
     # Early stop: QUARANTINE does not go to Stage 4 (Section 7.2)
     proceed = tier != "QUARANTINE"
@@ -225,10 +259,7 @@ def govern_post(
         "elapsed_ms": round((time.time() - t0) * 1000, 2),
     })
 
-    # Also write to governance_audit_log for backward compatibility
-    try:
-        db.audit_insert(upload_id, sha256, tier, rule_ids, quarantine_payload)
-    except Exception:
-        pass
+    # Single audit write to governance_audit_log via append_only_log; fail closed.
+    db.audit_insert(upload_id, sha256, tier, rule_ids, quarantine_payload)
 
     return {"proceed": proceed, "reason": reason, "file_state": file_state}

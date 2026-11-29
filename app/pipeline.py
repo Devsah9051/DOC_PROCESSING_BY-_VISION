@@ -216,6 +216,36 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             pass
         return out
 
+    # ---- Stage 3 pre-gate (before Stage 2 verify) ----
+    t0 = _now_ms()
+    scan_findings_dicts = [
+        {
+            "rule_id": f.rule_id,
+            "stage": f.stage,
+            "severity": f.severity,
+            "description": f.description,
+            "matched_strings": f.matched_strings,
+        }
+        for f in (ctx.scan_findings or [])
+    ]
+    pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts)
+    record("stage3_pre_gate", t0)
+    if pre_result.get("cached_output") is not None:
+        try:
+            return Phase1Output.model_validate(pre_result["cached_output"])
+        except Exception:
+            pass
+    if not pre_result["proceed"]:
+        out = _failed_output(sha256, pre_result["reason"], timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
+        try:
+            if doc is not None:
+                doc.close()
+        except Exception:
+            pass
+        return out
+
     # Non-PDF files accepted by Stage 1: use sanitized text for downstream stages.
     # DOCX → clean text from CDR; text → original bytes.
     # No pymupdf doc → Stage 2 verify is skipped (minimal CLEAN verdict).
@@ -269,40 +299,6 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             except Exception:
                 pass
             return out
-    try:
-        # Convert ScanFinding dataclasses to dicts for govern_pre
-        scan_findings_dicts = [
-            {
-                "rule_id": f.rule_id,
-                "stage": f.stage,
-                "severity": f.severity,
-                "description": f.description,
-                "matched_strings": f.matched_strings,
-            }
-            for f in (ctx.scan_findings or [])
-        ]
-        t0 = _now_ms()
-        pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts)
-        record("stage3_pre_gate", t0)
-        if not pre_result["proceed"]:
-            out = _failed_output(sha256, pre_result["reason"], timings_ms)
-            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-            out.signature = seal_fields(out.report_hash, "", versions)
-            try:
-                doc.close()
-            except Exception:
-                pass
-            return out
-    except Exception as exc:
-        record("stage3_pre_gate", t0)
-        out = _failed_output(sha256, f"pre_gate: {exc}", timings_ms)
-        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-        out.signature = seal_fields(out.report_hash, "", versions)
-        try:
-            doc.close()
-        except Exception:
-            pass
-        return out
 
     # ---- Stage 3 post-gate (after Stage 2) ----
     t0 = _now_ms()

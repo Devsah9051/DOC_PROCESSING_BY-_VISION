@@ -17,7 +17,7 @@
 - OCR gate: full page / audit sample / problem words / image regions
 - Match text-layer words to OCR boxes by IoU + fuzzy threshold → VERIFIED/MISMATCH/TEXT_ONLY/OCR_ONLY
 - Injection scan on text, metadata, links, annotations → INJECTION_STRONG / weak patterns
-- Compute verdict: strong injection → QUARANTINE; weighted score → SUSPICIOUS; else CLEAN
+- Compute verdict: strong injection → QUARANTINE; weighted score → REVIEW; else CLEAN
 - Build clean_text from VERIFIED + OCR_ONLY words in reading order
 
 ---

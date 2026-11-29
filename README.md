@@ -76,7 +76,7 @@ python scripts/benchmark.py
 |-------|-------------|
 | sections | Detected document sections |
 | tokens | Verified word records in reading order |
-| verdict.status | CLEAN / SUSPICIOUS / QUARANTINED |
+| verdict.status | CLEAN / REVIEW / QUARANTINE |
 | verdict.score | Weighted rule score |
 | verdict.rules | List of rule IDs that fired |
 | verdict.reasons | Human-readable reasons |
@@ -88,17 +88,17 @@ python scripts/benchmark.py
 
 **3 statuses:**
 - **CLEAN** — no issues found
-- **SUSPICIOUS** — weighted score above threshold, no strong injection
-- **QUARANTINED** — strong injection detected or fatal error
+- **REVIEW** — weighted score above threshold, no strong injection
+- **QUARANTINE** — strong injection detected or fatal error
 
 ## Project layout
 ```
 EGCA WORKING/
 ├── config/              ← config.yaml, taxonomy.yaml
-├── app/                ← main.py, config.py, schemas.py, db.py, seal.py, pipeline.py, scanner.py, verifier.py, jobs.py, hash.py, log.py
-├── stages/             ← s1_intake.py, s2_verify/ (rules, render, ocr, verdict), s3_govern.py, s4_structure.py, s5_normalise.py
+├── app/                ← main.py, config.py, schemas.py, db.py, seal.py, pipeline.py, scanner.py, verifier.py, jobs.py, hash.py, log.py, circuit_breaker.py, observability.py
+├── stages/             ← s1_intake.py, s2_verify/ (rules, render, ocr, verdict, ocr_gate, ocr_service, injection_scanner, text_extractor), s3_govern.py, s3_govern_services.py, s4_structure.py, s5_normalise.py
 ├── frontend/           ← React + TypeScript + Tailwind UI (Vite, port 5173)
-├── tests/              ← conftest.py, test_pipeline.py, test_s1_intake.py, test_s2_verify.py, test_s3_govern.py, test_s4_structure.py, test_s5_normalise.py, test_scanner.py, test_seal.py, test_log_chain.py, test_verifier.py
+├── tests/              ← conftest.py, test_pipeline.py, test_s1_intake.py, test_s2_verify.py, test_s3_govern.py, test_s4_structure.py, test_s5_normalise.py, test_scanner.py, test_seal.py, test_log_chain.py, test_verifier.py, benchmarks/
 ├── scripts/            ← init_db.py, benchmark.py, setup_docker_postgres.sh
 ├── .env.example
 ├── pyproject.toml
@@ -121,7 +121,7 @@ EGCA WORKING/
 See test output from step 7. Performance varies with hardware and PDF content. Fast path (no OCR) typically under 1 s per resume; OCR path depends on model download and page count.
 
 ## Limitations
-- Stubs in stages 4.2 and 4.3 (latest-version check, job-open check) not yet wired to external services
+- Stubs in stages 4.2 and 4.3 (latest-version check, job-open check) — **RESOLVED** (ADR-029): `VersionCheckService` and `JobOpenCheckService` wired with HTTP adapters, circuit breaker, fail-open defaults
 - Thresholds tuned on synthetic fixtures only; real-world performance may vary
 - Remapped-glyph risk in fast mode (text with custom fonts may not be detected)
 - Personal-data retention: resumes stored in audit log; TTL cleanup recommended via `python scripts/init_db.py --cleanup`
@@ -175,7 +175,7 @@ npm run build      # production build (dist/)
 | `verifier_enabled` | false | Enable independent verifier L1-L3 (ADR-025) |
 
 ## Test Count
-**146 tests** (143 passed, 3 skipped without PostgreSQL).
+**199 tests** (196 passed, 3 skipped without PostgreSQL).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest

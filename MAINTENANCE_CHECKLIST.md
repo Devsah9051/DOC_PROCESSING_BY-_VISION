@@ -88,7 +88,7 @@
 | 83 | `tests/test_s4_structure.py` | NEW: 17 tests for R4/R5/R6/R7/R10, F1-F6, M4/M5, proposer on/off, record_root stability | DONE |
 | 84 | `tests/test_s5_normalise.py` | NEW: 9 tests for negative pairs, provenance, status, relations, unmapped rate, value normaliser, fuzzy-from-config, Stage 5 fields in hash | DONE |
 | 85 | `tests/test_verifier.py` | NEW: 6 tests for L1 integrity pass/fail, L2 reproduce, L3 non-PDF graceful, verify_all runs L1 | DONE |
-| 86 | `ARCHITECTURE_DECISIONS.md` | Added ADR-023 (Stage 4 rules/flags), ADR-024 (Stage 5 normalisation), ADR-025 (verifier); updated test count to 146 | DONE |
+| 86 | `ARCHITECTURE_DECISIONS.md` | Added ADR-023 (Stage 4 rules/flags), ADR-024 (Stage 5 normalisation), ADR-025 (verifier); updated test count to 199 | DONE |
 | 87 | `stages/s2_verify/text_extractor.py` | NEW: extracted _extract_text_words, _word_id, _image_area_ratio from __init__.py | DONE |
 | 88 | `stages/s2_verify/rules_engine.py` | NEW: moved all code from rules.py | DONE |
 | 89 | `stages/s2_verify/render_engine.py` | NEW: moved all code from render.py + _crop | DONE |
@@ -122,7 +122,7 @@
 ## Test Status
 | Metric | Value |
 |--------|-------|
-| Total tests | 146 |
+| Total tests | 199 |
 | Passed | 143 |
 | Skipped | 3 (log chain tests without PostgreSQL) |
 | Failed | 0 |

@@ -15,6 +15,8 @@ from stages.s2_verify.render_engine import (
     _crop,
     PDF_REDACT_IMAGE_NONE,
     PDF_REDACT_GRAPHICS_NONE,
+    PDF_REDACT_TEXT_REMOVE,
+    PDF_REDACT_TEXT_NONE,
 )
 
 __all__ = [
@@ -23,4 +25,5 @@ __all__ = [
     "wcag_ratio", "_relative_luminance", "_int_color",
     "_pixmap_to_array", "_crop",
     "PDF_REDACT_IMAGE_NONE", "PDF_REDACT_GRAPHICS_NONE",
+    "PDF_REDACT_TEXT_REMOVE", "PDF_REDACT_TEXT_NONE",
 ]

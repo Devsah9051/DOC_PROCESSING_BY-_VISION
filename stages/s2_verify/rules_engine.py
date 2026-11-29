@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Iterable, List
 
@@ -13,6 +14,79 @@ BIDI_MARKS = "\u200e\u200f"
 TAG_START = 0xE0000
 TAG_END = 0xE0FFF
 PRIVATE_USE_RANGES = [(0xE000, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)]
+
+# ---------------------------------------------------------------------------
+# RULES registry: rule_id -> (severity, weight, cap, hard)
+#   severity: High | Medium | Low | Informational
+#   weight:   contribution to suspicion score
+#   cap:      max findings per (rule_id, page) that contribute to score
+#   hard:     if True, any finding triggers QUARANTINE regardless of score
+# ---------------------------------------------------------------------------
+RULES: dict[str, tuple] = {
+    "TINY_FONT": ("Medium", 3.0, 3, False),
+    "INVISIBLE_OPACITY": ("High", 8.0, 1, False),
+    "INVISIBLE_RENDER_MODE": ("High", 8.0, 1, False),
+    "OFF_PAGE": ("Medium", 3.0, 3, False),
+    "COVERED_BY_SHAPE": ("Medium", 4.0, 3, False),
+    "ZERO_WIDTH_CHAR": ("Medium", 3.0, 3, False),
+    "BIDI_CHAR": ("Low", 1.0, 3, False),
+    "TAG_CHAR": ("Medium", 3.0, 3, False),
+    "MIXED_SCRIPT": ("Low", 2.0, 3, False),
+    "PRIVATE_USE": ("Medium", 4.0, 3, False),
+    "GARBLED": ("Medium", 3.0, 3, False),
+    "FONT_ANOMALY": ("Medium", 3.0, 3, False),
+    "INJECTION_STRONG": ("High", 10.0, 1, True),
+    "INJECTION_WEAK": ("Low", 1.0, 5, False),
+    "NEEDS_OCR": ("Low", 1.0, 1, False),
+    "NOT_VISIBLE": ("High", 8.0, 3, False),
+    "LOW_CONTRAST": ("Low", 2.0, 3, False),
+    "IMAGE_HEAVY_SCAN": ("Low", 1.0, 1, False),
+    "MISMATCH": ("Medium", 4.0, 3, False),
+    "TEXT_SOURCE": ("High", 8.0, 3, False),
+    "UNCORROBORATED_NOT_VISIBLE": ("High", 8.0, 3, False),
+    "SCAN_INFECTED": ("High", 10.0, 1, True),
+    "CDR_APPLIED": ("Medium", 2.0, 1, False),
+    "HIDDEN_TEXT": ("High", 8.0, 1, False),
+    "IMAGE_HEAVY": ("Low", 1.0, 1, False),
+}
+
+
+def _assert_rules_registry() -> None:
+    """Start-up assert: every rule ID referenced in Stage 2 must be in RULES."""
+    referenced = {
+        "TINY_FONT", "INVISIBLE_OPACITY", "INVISIBLE_RENDER_MODE",
+        "OFF_PAGE", "COVERED_BY_SHAPE", "ZERO_WIDTH_CHAR", "BIDI_CHAR",
+        "TAG_CHAR", "MIXED_SCRIPT", "PRIVATE_USE", "GARBLED", "FONT_ANOMALY",
+        "INJECTION_STRONG", "NEEDS_OCR", "NOT_VISIBLE", "LOW_CONTRAST",
+        "IMAGE_HEAVY_SCAN", "IMAGE_HEAVY",
+        "MISMATCH", "TEXT_SOURCE", "UNCORROBORATED_NOT_VISIBLE",
+        "SCAN_INFECTED", "CDR_APPLIED", "HIDDEN_TEXT",
+    }
+    missing = referenced - set(RULES.keys())
+    if missing:
+        raise AssertionError(f"RULES registry missing rule IDs: {sorted(missing)}")
+
+
+_assert_rules_registry()
+
+
+def aggregate_flags(flags: list) -> list:
+    """Aggregate flags per (rule_id, page) with caps from RULES registry.
+
+    Each flag is (rule_id, evidence, severity, page) where page may be None
+    for document-level flags. Returns flags respecting per-rule per-page caps.
+    """
+    counts: dict = defaultdict(int)
+    result: list = []
+    for flag in flags:
+        rule_id = flag[0]
+        page = flag[3] if len(flag) > 3 else None
+        key = (rule_id, page)
+        cap = RULES.get(rule_id, ("", 1.0, 1, False))[2]
+        if counts[key] < cap:
+            result.append(flag)
+            counts[key] += 1
+    return result
 
 
 def _has_chars(text: str, chars: str) -> bool:

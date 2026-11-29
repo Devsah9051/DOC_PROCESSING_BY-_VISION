@@ -11,6 +11,8 @@ from app.config import config
 
 PDF_REDACT_IMAGE_NONE = getattr(pymupdf, "PDF_REDACT_IMAGE_NONE", 0)
 PDF_REDACT_GRAPHICS_NONE = getattr(pymupdf, "PDF_REDACT_GRAPHICS_NONE", 0)
+PDF_REDACT_TEXT_REMOVE = getattr(pymupdf, "PDF_REDACT_TEXT_REMOVE", 1)
+PDF_REDACT_TEXT_NONE = getattr(pymupdf, "PDF_REDACT_TEXT_NONE", 0)
 
 
 def _pixmap_to_array(pix) -> np.ndarray:
@@ -35,7 +37,7 @@ class ErasedResult:
 
 
 def make_text_erased(doc: pymupdf.Document, page_num: int, dpi: int) -> ErasedResult:
-    """3.4 Render a copy of the page with the text layer erased (white fill),
+    """3.4 Render a copy of the page with the text layer erased,
     keeping images and graphics. Raises if erasure fails."""
     doc2 = pymupdf.open()
     doc2.insert_pdf(doc, from_page=page_num, to_page=page_num)
@@ -50,10 +52,11 @@ def make_text_erased(doc: pymupdf.Document, page_num: int, dpi: int) -> ErasedRe
                 if not text.strip():
                     continue
                 r = pymupdf.Rect(span["bbox"])
-                page.add_redact_annot(r, fill=(1, 1, 1))
+                page.add_redact_annot(r, fill=False)
     page.apply_redactions(
         images=PDF_REDACT_IMAGE_NONE,
         graphics=PDF_REDACT_GRAPHICS_NONE,
+        text=PDF_REDACT_TEXT_REMOVE,
     )
     pix = page.get_pixmap(dpi=dpi)
     image = _pixmap_to_array(pix)

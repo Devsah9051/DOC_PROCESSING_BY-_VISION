@@ -144,7 +144,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 146 tests (143 passed, 3 skipped without PostgreSQL).**
+**Total: 199 tests (196 passed, 3 skipped without PostgreSQL).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -352,7 +352,7 @@ If Stage 4 structure causes issues:
 ---
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+**Total Tests:** 199 (196 passed, 3 skipped without PostgreSQL)
 
 ---
 
@@ -434,7 +434,7 @@ All new fields included in `compute_report_hash` so the seal attests to them.
 All levels behind `verifier_enabled=false` (default). New file only; no existing code modified.
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+**Total Tests:** 199 (196 passed, 3 skipped without PostgreSQL)
 
 ---
 
@@ -466,7 +466,7 @@ All levels behind `verifier_enabled=false` (default). New file only; no existing
 `verify_pages()` reduced to ~95 lines: iterate pages → extract → rules → render/ghost/contrast → OCR gate → classify → injection scan → verdict → clean text → block hashes → return 9-tuple (signature unchanged).
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+**Total Tests:** 199 (196 passed, 3 skipped without PostgreSQL)
 
 ---
 
@@ -498,7 +498,7 @@ All levels behind `verifier_enabled=false` (default). New file only; no existing
 | `ocr_batch_enabled` | true | Enable batch OCR mode |
 
 **Last Updated:** 2026-11-29  
-**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+**Total Tests:** 199 (196 passed, 3 skipped without PostgreSQL)
 
 ---
 

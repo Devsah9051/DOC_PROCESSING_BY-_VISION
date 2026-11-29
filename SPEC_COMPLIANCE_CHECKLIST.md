@@ -306,4 +306,4 @@
 | 10 Contracts | 0% | Not implemented |
 | 11 Failures | ~40% | FAILED not QUARANTINE for bugs; unreachable code fixed |
 | 12 Performance | ~15% | Result cache; WordIndex O(1) lookup; no benchmark |
-| 15 Tests | ~75% | 146 tests pass (143 passed, 3 skipped without PostgreSQL) |
+| 15 Tests | ~75% | 199 tests pass (196 passed, 3 skipped without PostgreSQL) |

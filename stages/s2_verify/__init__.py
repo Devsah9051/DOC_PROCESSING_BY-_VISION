@@ -1,17 +1,18 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from typing import List
 
 import pymupdf
 
 from app.config import config
 from app.hash import block_hash, clean_hash
-from app.schemas import PageReport, WordRecord, Flag
+from app.schemas import PageReport, WordRecord, Flag, Verdict
 from stages.s2_verify.text_extractor import (
     _extract_text_words,
     _image_area_ratio,
 )
-from stages.s2_verify.rules_engine import cheap_rules, font_rules
+from stages.s2_verify.rules_engine import cheap_rules, font_rules, RULES, aggregate_flags
 from stages.s2_verify.render_engine import (
     render_page,
     make_text_erased,
@@ -19,13 +20,20 @@ from stages.s2_verify.render_engine import (
     contrast,
     _crop,
 )
-from stages.s2_verify.ocr import _scale
+from stages.s2_verify.ocr import _scale, OcrUnavailable
 from stages.s2_verify.ocr_gate import run_ocr_gate, _audit_sample, MIN_TEXT_LAYER_WORDS, IMAGE_HEAVY_RATIO
 from stages.s2_verify.injection_scanner import scan_injection_sources
 from stages.s2_verify.verdict_engine import (
     classify_text_layer,
     compute_verdict,
     build_clean_text,
+    excluded_findings,
+    VERIFIED,
+    CORROBORATED_RENDER,
+    OCR_ONLY,
+    MISMATCH,
+    TEXT_ONLY,
+    NOT_VISIBLE,
 )
 
 __all__ = ["verify_pages", "verify_pages_async"]
@@ -48,17 +56,17 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
         img_ratio = 0.0
     if img_ratio > IMAGE_HEAVY_RATIO and len(words) < 5:
         ev = f"page {pno} image_ratio={img_ratio:.2f}"
-        flags.append(("IMAGE_HEAVY_SCAN", ev, "low"))
+        flags.append(("IMAGE_HEAVY_SCAN", ev, "low", pno))
         page_flags.append(Flag(rule_id="IMAGE_HEAVY_SCAN", evidence=ev, severity="low"))
 
     try:
         for w in words:
             for r in cheap_rules(w, rect, page):
-                flags.append((r.rule_id, r.evidence, r.severity))
+                flags.append((r.rule_id, r.evidence, r.severity, pno))
                 w["flags"].append(r.rule_id)
                 page_flags.append(Flag(rule_id=r.rule_id, evidence=r.evidence, severity=r.severity))
             for r in font_rules(w):
-                flags.append((r.rule_id, r.evidence, r.severity))
+                flags.append((r.rule_id, r.evidence, r.severity, pno))
                 w["flags"].append(r.rule_id)
             text_words.append(w)
             all_injection_texts.append(w["text"])
@@ -74,7 +82,7 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
         except Exception:
             needs_ocr = True
             ev = f"page {pno} text erase failed"
-            flags.append(("NEEDS_OCR", ev, "low"))
+            flags.append(("NEEDS_OCR", ev, "low", pno))
             page_flags.append(Flag(rule_id="NEEDS_OCR", evidence="erase failed", severity="low"))
 
     try:
@@ -91,7 +99,7 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                     w["ink"] = gd.ink
                     if gd.not_visible:
                         ev = f"word '{w['text']}' ink={gd.ink:.2f}"
-                        flags.append(("NOT_VISIBLE", ev, "high"))
+                        flags.append(("NOT_VISIBLE", ev, "high", pno))
                         w["flags"].append("NOT_VISIBLE")
                         page_flags.append(Flag(rule_id="NOT_VISIBLE", evidence=ev, severity="high"))
                     else:
@@ -103,7 +111,7 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                     w["contrast_ratio"] = cr.ratio
                     if cr.low_contrast:
                         ev = f"word '{w['text']}' ratio={cr.ratio:.2f}"
-                        flags.append(("LOW_CONTRAST", ev, "low"))
+                        flags.append(("LOW_CONTRAST", ev, "low", pno))
                         w["flags"].append("LOW_CONTRAST")
                         page_flags.append(Flag(rule_id="LOW_CONTRAST", evidence=ev, severity="low"))
             except Exception:
@@ -132,21 +140,71 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
     )
 
 
+def _assign_columns(words: List) -> dict:
+    """XY-cut column detection: assign column_id to each word based on x0 gaps."""
+    if not words:
+        return {}
+    sorted_by_x = sorted(words, key=lambda w: w.bbox[0])
+    column_breaks = []
+    for i in range(1, len(sorted_by_x)):
+        gap = sorted_by_x[i].bbox[0] - sorted_by_x[i - 1].bbox[0]
+        if gap > 80:
+            column_breaks.append((sorted_by_x[i - 1].bbox[0] + sorted_by_x[i].bbox[0]) / 2)
+    word_columns = {}
+    for w in words:
+        x0 = w.bbox[0]
+        col_id = sum(1 for bp in column_breaks if x0 > bp)
+        word_columns[w.word_id] = col_id
+    return word_columns
+
+
+def _column_reading_order(words: List) -> List:
+    """Sort words in column reading order: columns left-to-right, lines top-to-bottom within each column."""
+    word_columns = _assign_columns(words)
+    columns = defaultdict(list)
+    for w in words:
+        columns[word_columns.get(w.word_id, 0)].append(w)
+    result = []
+    reading_order = 0
+    for col_id in sorted(columns.keys()):
+        col_words = columns[col_id]
+        col_words.sort(key=lambda w: (round(w.bbox[1]), round(w.bbox[0])))
+        for w in col_words:
+            w._column_id = col_id
+            w._reading_order = reading_order
+            reading_order += 1
+            result.append(w)
+    return result
+
+
 def _build_block_records(matched):
-    """Build block records with block hashes and clean_artifact_sha256."""
+    """Build block records with block hashes and clean_artifact_sha256.
+
+    Uses column reading order (XY-cut), thousandths-integer coords for block_hash,
+    and widened block_id including page + column + reading order.
+    """
+    ordered = _column_reading_order(list(matched))
     block_records = []
     block_hashes = []
-    for w in matched:
+    for w in ordered:
+        # Round coords to thousandths (integers) for deterministic hashing
+        bbox_ints = [round(c * 1000) for c in w.bbox]
+        block_id = f"b{w.page}:{w.word_id}:{w._reading_order}"
         bh = block_hash({
-            "block_id": w.word_id, "page": w.page,
-            "bbox": list(w.bbox),
+            "block_id": block_id,
+            "page": w.page,
+            "bbox": bbox_ints,
             "verdict": w.classification or "UNCORROBORATED_NOT_VISIBLE",
         })
         block_hashes.append(bh)
         block_records.append({
-            "block_id": w.word_id, "block_hash": bh, "page": w.page,
-            "frame_id": None, "bbox": list(w.bbox), "column_id": None,
-            "reading_order": 0,
+            "block_id": block_id,
+            "block_hash": bh,
+            "page": w.page,
+            "frame_id": None,
+            "bbox": list(w.bbox),
+            "column_id": getattr(w, "_column_id", 0),
+            "reading_order": w._reading_order,
             "verdict": w.classification or "UNCORROBORATED_NOT_VISIBLE",
         })
     clean_artifact_sha256 = clean_hash(block_hashes) if block_hashes else clean_hash([])
@@ -174,30 +232,56 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
         full_images[pno] = orig
 
     audit_sample = _audit_sample(sha256, len(doc))
-    ocr_boxes, page_ocr_used = run_ocr_gate(
+    ocr_boxes, page_ocr_used, ocr_failed_pages_from_ocr_gate = run_ocr_gate(
         doc, page_images, text_words, full_images, audit_sample, cfg, all_injection_texts
     )
     for pno, used in page_ocr_used.items():
         if used:
             page_reports[pno].ocr_used = True
 
-    matched, ocr_only = classify_text_layer(text_words, ocr_boxes)
+    # OCR failure only matters for pages that actually needed OCR
+    # (erase failed). Audit-sample pages with good text layers don't need
+    # OCR, so OCR failure there doesn't affect the tier.
+    ocr_needed_pages = {pno for pno, (_, _, needs) in page_images.items() if needs}
+    ocr_failure_pages = set(ocr_needed_pages)
+    for pno in ocr_failure_pages:
+        flags.append(("NEEDS_OCR", f"page {pno} OCR unavailable or required", "high", pno))
+        page_reports[pno].needs_ocr = True
+
+    # Pages where OCR succeeded (not in ocr_unavailable_pages) can verify text-layer words.
+    # ocr_failed_pages (from run_ocr_gate) + ocr_needed_pages (erase failed) are unavailable.
+    ocr_unavailable_pages = set(ocr_failed_pages_from_ocr_gate) | ocr_failure_pages
+    ocr_available_pages = set(range(len(doc))) - ocr_unavailable_pages
+    matched, ocr_only = classify_text_layer(text_words, ocr_boxes, ocr_available_pages=ocr_available_pages)
     for w in matched:
-        if w.classification == "MISMATCH":
-            flags.append(("MISMATCH", f"page {w.page} text/OCR mismatch", "medium"))
-        elif w.classification == "TEXT_ONLY":
-            flags.append(("TEXT_ONLY", f"page {w.page} text-layer word not found by OCR", "high"))
+        if w.classification == MISMATCH:
+            flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))
+        elif w.classification == TEXT_ONLY:
+            flags.append((TEXT_ONLY, f"page {w.page} text-layer word not found by OCR", "high", w.page))
+
+    # Add findings for words excluded from clean text (MISMATCH, TEXT_ONLY, NOT_VISIBLE)
+    flags.extend(excluded_findings(matched))
 
     strong, weak = scan_injection_sources(doc, all_injection_texts)
     if strong:
-        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "critical"))
+        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "critical", None))
 
+    # Aggregate per (rule, page) with caps before computing verdict
+    flags = aggregate_flags(flags)
     verdict = compute_verdict(flags, strong, weak, cfg.weights)
     clean_text = build_clean_text(matched, ocr_only)
     block_records, clean_artifact_sha256 = _build_block_records(matched)
 
+    # Parse status: QUARANTINE => PARSE_FAILED; OCR failure on needed page => PARTIAL
     if verdict.status == "QUARANTINE":
         parse_status = "PARSE_FAILED"
+    elif ocr_failure_pages:
+        parse_status = "PARTIAL"
+        # Never CLEAN if OCR failed on a page that needed it
+        if verdict.status == "CLEAN":
+            verdict = Verdict(status="REVIEW", score=verdict.score,
+                              rules=verdict.rules + ["OCR_FAILURE"],
+                              reasons=verdict.reasons + ["OCR failed on page(s) requiring OCR"])
     elif len(ocr_only) > 0:
         parse_status = "PARSED_WITH_WARNINGS"
     else:
@@ -250,6 +334,7 @@ def _ocr_page_work(orig, regions, pno, all_injection_texts):
 async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_pool=None):
     """Async Stage 2: page-level concurrency with bounded semaphore."""
     import asyncio
+    from stages.s2_verify.ocr import OcrUnavailable
     sem = asyncio.Semaphore(cfg.max_concurrent_pages)
     loop = asyncio.get_event_loop()
     page_reports: List[PageReport] = []
@@ -278,37 +363,69 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
             from stages.s2_verify.ocr_gate import _determine_regions
             regions = _determine_regions(page, words, full_images[pno], erased, needs_ocr, audit_sample, cfg)
             if not regions:
-                return pno, []
-            if thread_pool is not None:
-                return pno, await loop.run_in_executor(thread_pool, _ocr_page_work, full_images[pno], regions, pno, all_injection_texts)
-            return pno, _ocr_page_work(full_images[pno], regions, pno, all_injection_texts)
+                return pno, [], False
+            try:
+                if thread_pool is not None:
+                    boxes = await loop.run_in_executor(thread_pool, _ocr_page_work, full_images[pno], regions, pno, all_injection_texts)
+                else:
+                    boxes = _ocr_page_work(full_images[pno], regions, pno, all_injection_texts)
+            except OcrUnavailable:
+                return pno, [], True
+            return pno, boxes, False
 
     ocr_results = await asyncio.gather(*[_ocr_page(pno) for pno in range(len(doc))])
     ocr_boxes: List = []
     page_ocr_used: dict = {}
-    for pno, boxes in ocr_results:
+    ocr_failed_pages_from_ocr_gate: set = set()
+    ocr_needed_pages: set = set()
+    for pno, boxes, failed in ocr_results:
         ocr_boxes.extend(boxes)
         page_ocr_used[pno] = len(boxes) > 0
         if page_ocr_used[pno]:
             page_reports[pno].ocr_used = True
+        if failed:
+            ocr_failed_pages_from_ocr_gate.add(pno)
 
-    matched, ocr_only = classify_text_layer(text_words, ocr_boxes)
+    # OCR failure only matters for pages that actually needed OCR (erase failed)
+    ocr_needed_pages = {pno for pno, (_, _, needs) in page_images.items() if needs}
+    ocr_failure_pages = set(ocr_needed_pages)
+    for pno in ocr_failure_pages:
+        flags.append(("NEEDS_OCR", f"page {pno} OCR unavailable or required", "high", pno))
+        page_reports[pno].needs_ocr = True
+
+    # Pages where OCR succeeded (not in ocr_unavailable_pages) can verify text-layer words.
+    # ocr_failed_pages (from run_ocr_gate) + ocr_needed_pages (erase failed) are unavailable.
+    ocr_unavailable_pages = set(ocr_failed_pages_from_ocr_gate) | ocr_failure_pages
+    ocr_available_pages = set(range(len(doc))) - ocr_unavailable_pages
+    matched, ocr_only = classify_text_layer(text_words, ocr_boxes, ocr_available_pages=ocr_available_pages)
     for w in matched:
-        if w.classification == "MISMATCH":
-            flags.append(("MISMATCH", f"page {w.page} text/OCR mismatch", "medium"))
-        elif w.classification == "TEXT_ONLY":
-            flags.append(("TEXT_ONLY", f"page {w.page} text-layer word not found by OCR", "high"))
+        if w.classification == MISMATCH:
+            flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))
+        elif w.classification == TEXT_ONLY:
+            flags.append((TEXT_ONLY, f"page {w.page} text-layer word not found by OCR", "high", w.page))
+
+    # Add findings for words excluded from clean text (MISMATCH, TEXT_ONLY, NOT_VISIBLE)
+    flags.extend(excluded_findings(matched))
 
     strong, weak = scan_injection_sources(doc, all_injection_texts)
     if strong:
-        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "critical"))
+        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "critical", None))
 
+    # Aggregate per (rule, page) with caps before computing verdict
+    flags = aggregate_flags(flags)
     verdict = compute_verdict(flags, strong, weak, cfg.weights)
     clean_text = build_clean_text(matched, ocr_only)
     block_records, clean_artifact_sha256 = _build_block_records(matched)
 
+    # Parse status: QUARANTINE => PARSE_FAILED; OCR failure on needed page => PARTIAL
     if verdict.status == "QUARANTINE":
         parse_status = "PARSE_FAILED"
+    elif ocr_failure_pages:
+        parse_status = "PARTIAL"
+        if verdict.status == "CLEAN":
+            verdict = Verdict(status="REVIEW", score=verdict.score,
+                              rules=verdict.rules + ["OCR_FAILURE"],
+                              reasons=verdict.reasons + ["OCR failed on page(s) requiring OCR"])
     elif len(ocr_only) > 0:
         parse_status = "PARSED_WITH_WARNINGS"
     else:

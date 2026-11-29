@@ -1,15 +1,17 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from rapidfuzz import fuzz
 
 from app.config import config
-from stages.s2_verify.rules_engine import scan_document_texts
+from stages.s2_verify.rules_engine import scan_document_texts, RULES, aggregate_flags
 from stages.s2_verify.ocr import OcrBox
 
 VERIFIED = "CORROBORATED"
+CORROBORATED_RENDER = "CORROBORATED_RENDER"
 OCR_ONLY = "OCR_ONLY"
 MISMATCH = "UNCORROBORATED_TEXT_MISMATCH"
 TEXT_ONLY = "TEXT_SOURCE"
@@ -60,11 +62,14 @@ class MatchedWord:
 def classify_text_layer(
     text_words: List[dict],
     ocr_boxes: List[OcrBox],
-    iou_threshold: float = None,
-    fuzzy_threshold: int = None,
-) -> Tuple[List[MatchedWord], List[OcrBox]]:
+    ocr_available_pages: set | None = None,
+    iou_threshold: float | None = None,
+    fuzzy_threshold: int | None = None,
+) -> tuple[List[MatchedWord], List[OcrBox]]:
     """3.8 Match text-layer words to OCR boxes by IoU + fuzzy.
-    Returns (matched text-layer words, unmatched OCR boxes => OCR_ONLY)."""
+    Returns (matched text-layer words, unmatched OCR boxes => OCR_ONLY).
+    If ocr_available_pages is given, words on pages where OCR was unavailable
+    are trusted (VERIFIED) instead of flagged TEXT_ONLY."""
     if iou_threshold is None:
         iou_threshold = config.iou_threshold
     if fuzzy_threshold is None:
@@ -93,9 +98,13 @@ def classify_text_layer(
 
         if best is None:
             if visible:
-                # visible in text layer but OCR did not find it
-                flags.append(TEXT_ONLY)
-                classification = TEXT_ONLY
+                if ocr_available_pages is not None and page not in ocr_available_pages:
+                    # OCR unavailable for this page — trust text layer
+                    classification = VERIFIED
+                else:
+                    # visible in text layer but OCR did not find it
+                    flags.append(TEXT_ONLY)
+                    classification = TEXT_ONLY
             else:
                 classification = None  # hidden text, already flagged; do not emit as token
             matched.append(
@@ -137,19 +146,38 @@ def compute_verdict(
     weak_score: float,
     weights: dict,
 ) -> object:
-    """3.10 Verdict: strong injection => QUARANTINED. Weighted score > threshold => SUSPICIOUS.
-    flags: list of (rule_id, evidence, severity)."""
+    """3.10 Verdict: strong injection => QUARANTINE. Weighted score > threshold => SUSPICIOUS.
+    flags: list of (rule_id, evidence, severity[, page]). Uses RULES registry weights
+    with fallback to the weights parameter. Hard rules trigger immediate QUARANTINE."""
     from app.schemas import Verdict
+
+    # Aggregate per (rule_id, page) with caps
+    flags = aggregate_flags(flags)
 
     score = 0.0
     rules = []
     reasons = []
-    weight_lut = {k.lower(): v for k, v in weights.items()}
-    for rule_id, evidence, severity in flags:
-        w = float(weight_lut.get(rule_id.lower(), 1.0))
+
+    # Check hard rules first
+    for flag in flags:
+        rule_id = flag[0]
+        rule_entry = RULES.get(rule_id)
+        if rule_entry and rule_entry[3]:  # hard rule
+            status = "QUARANTINE"
+            reasons.insert(0, f"HARD_RULE: {rule_id}")
+            return Verdict(status=status, score=10.0, rules=[rule_id], reasons=reasons)
+
+    # Compute weighted score using RULES registry (fall back to weights param)
+    for flag in flags:
+        rule_id = flag[0]
+        rule_entry = RULES.get(rule_id)
+        if rule_entry:
+            w = float(rule_entry[1])
+        else:
+            w = float(weights.get(rule_id, weights.get(rule_id.lower(), 1.0)))
         score += w
         rules.append(rule_id)
-        reasons.append(f"{rule_id}: {evidence}")
+        reasons.append(f"{rule_id}: {flag[1] if len(flag) > 1 else ''}")
 
     if strong_injection:
         status = "QUARANTINE"
@@ -167,11 +195,12 @@ def compute_verdict(
 
 
 def build_clean_text(matched: List[MatchedWord], ocr_only: List[OcrBox]) -> str:
-    """3.11 clean_text = VERIFIED + OCR_ONLY words in reading order.
-    Sort blocks, split columns by x-gap."""
+    """3.11 clean_text = VERIFIED + CORROBORATED_RENDER + OCR_ONLY words in reading order.
+    Sort blocks, split columns by x-gap.
+    Excludes MISMATCH, TEXT_ONLY, NOT_VISIBLE (raise findings via excluded_findings)."""
     words = []
     for w in matched:
-        if w.classification == VERIFIED and w.visible:
+        if w.classification in (VERIFIED, CORROBORATED_RENDER) and w.visible:
             words.append(w)
     for ob in ocr_only:
         words.append(
@@ -191,34 +220,66 @@ def build_clean_text(matched: List[MatchedWord], ocr_only: List[OcrBox]) -> str:
     return _reading_order_text(words)
 
 
+def excluded_findings(matched: List[MatchedWord]) -> List[tuple]:
+    """Return flags for MISMATCH/TEXT_ONLY/NOT_VISIBLE words excluded from clean text."""
+    flags: List[tuple] = []
+    for w in matched:
+        if w.classification == MISMATCH:
+            flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))
+        elif w.classification == TEXT_ONLY:
+            flags.append((TEXT_ONLY, f"page {w.page} text-layer word not found by OCR", "high", w.page))
+        elif not w.visible:
+            flags.append((NOT_VISIBLE, f"page {w.page} word not visible", "high", w.page))
+    return flags
+
+
+def _assign_columns(words: List[MatchedWord]) -> dict:
+    """XY-cut column detection: assign column_id to each word based on x0 gaps."""
+    if not words:
+        return {}
+    sorted_by_x = sorted(words, key=lambda w: w.bbox[0])
+    column_breaks = []
+    for i in range(1, len(sorted_by_x)):
+        gap = sorted_by_x[i].bbox[0] - sorted_by_x[i - 1].bbox[0]
+        if gap > 80:
+            column_breaks.append((sorted_by_x[i - 1].bbox[0] + sorted_by_x[i].bbox[0]) / 2)
+    word_columns = {}
+    for w in words:
+        x0 = w.bbox[0]
+        col_id = sum(1 for bp in column_breaks if x0 > bp)
+        word_columns[id(w)] = col_id
+    return word_columns
+
+
 def _reading_order_text(words: List[MatchedWord]) -> str:
-    """3.11 clean_text = VERIFIED + OCR_ONLY words in reading order.
-    Preserve line breaks: emit "\\n" between lines (group by page+y).
-    Sort words left-to-right within each line."""
+    """3.11 clean_text in column reading order (XY-cut): columns left-to-right,
+    lines top-to-bottom within each column, words left-to-right within each line."""
     if not words:
         return ""
 
-    # Group words into lines by (page, y rounded to line tolerance ~10pt)
-    lines: dict[tuple[int, int], list[str]] = {}
-    line_order: list[tuple[int, int]] = []
-
+    word_columns = _assign_columns(words)
+    columns: dict[int, list] = defaultdict(list)
     for w in words:
-        if not w.text.strip():
-            continue
-        key = (w.page, round(w.bbox[1] / 10) * 10)  # Round y to nearest 10pt = line bucket
-        if key not in lines:
-            lines[key] = []
-            line_order.append(key)
-        lines[key].append(w)
+        columns[word_columns.get(id(w), 0)].append(w)
 
-    # Sort line keys by (page, y)
-    line_order.sort()
-
-    # Within each line, sort words by x (left-to-right)
     output_lines = []
-    for key in line_order:
-        line_words = sorted(lines[key], key=lambda w: round(w.bbox[0]))
-        output_lines.append(" ".join(w.text for w in line_words if w.text.strip()))
+    for col_id in sorted(columns.keys()):
+        col_words = columns[col_id]
+        # Group into lines by y (rounded to 10pt bucket)
+        lines: dict[tuple[int, int], list[str]] = {}
+        line_order: list[tuple[int, int]] = []
+        for w in col_words:
+            if not w.text.strip():
+                continue
+            key = (w.page, round(w.bbox[1] / 10) * 10)
+            if key not in lines:
+                lines[key] = []
+                line_order.append(key)
+            lines[key].append(w)
+        line_order.sort()
+        for key in line_order:
+            line_words = sorted(lines[key], key=lambda w: round(w.bbox[0]))
+            output_lines.append(" ".join(w.text for w in line_words if w.text.strip()))
 
     return "\n".join(output_lines)
 

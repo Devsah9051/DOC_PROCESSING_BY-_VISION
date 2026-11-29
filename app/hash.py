@@ -14,6 +14,7 @@ DOMAIN_TAGS = {
     "state": "egca/state/v1",
     "log": "egca/log/v1",
     "idem": "egca/idem/v1",
+    "parser": "egca/parser/v1",
 }
 
 

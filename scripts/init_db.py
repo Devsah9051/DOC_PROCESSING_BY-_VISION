@@ -10,9 +10,19 @@ CREATE TABLE IF NOT EXISTS resume_cache (
     sha256 TEXT NOT NULL,
     pipeline_version TEXT NOT NULL,
     rules_version TEXT NOT NULL,
+    parser_build_id TEXT NOT NULL DEFAULT '',
     output_json JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (sha256, pipeline_version, rules_version)
+    PRIMARY KEY (sha256, pipeline_version, rules_version, parser_build_id)
+);
+
+CREATE TABLE IF NOT EXISTS parse_runs (
+    version_id TEXT NOT NULL,
+    parser_build_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    output_json JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (version_id, parser_build_id)
 );
 
 CREATE TABLE IF NOT EXISTS version_registry (

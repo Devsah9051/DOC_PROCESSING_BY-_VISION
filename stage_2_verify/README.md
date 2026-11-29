@@ -16,23 +16,24 @@ Core verification layer — text extraction, rule scanning, render/ghost-diff/co
 - Compute block_hash per block (Section 4.2 hash chain)
 - Compute clean_artifact_sha256 = clean_hash of all block hashes
 - Word records carry typography (size, bold, color, font) for Stage 4 layout detection
-- Clean text preserves line breaks (\n between lines grouped by page + y)
+- Clean text preserves line breaks (\n between lines grouped by page + y), column reading order (XY-cut: columns left-to-right, lines top-to-bottom within each column)
 
 ## Submodules
-- `__init__.py` — `verify_pages()` thin orchestrator (~95 lines)
+- `__init__.py` — `verify_pages()`, `verify_pages_async()` orchestrator (~375 lines)
 - `text_extractor.py` — `_extract_text_words()`, `_word_id()`, `_image_area_ratio()`
-- `rules_engine.py` — `cheap_rules()`, `font_rules()`, `injection_scan()`, `scan_document_texts()`
-- `render_engine.py` — `render_page()`, `make_text_erased()`, `ghost_diff()`, `contrast()`, `_crop()`
+- `rules_engine.py` — `cheap_rules()`, `font_rules()`, `injection_scan()`, `scan_document_texts()`, `RULES` registry, `aggregate_flags()`
+- `render_engine.py` — `render_page()`, `make_text_erased()`, `ghost_diff()`, `contrast()`, `_crop()`, `PDF_REDACT_*` constants
 - `ocr_gate.py` — `run_ocr_gate()`, `_determine_regions()`, `_audit_sample()`
-- `ocr.py` — `ocr_region()`, `ocr_image()`, `OcrBox` (PaddleOCR engine)
+- `ocr.py` — `ocr_region()`, `ocr_image()`, `OcrBox`, `OcrUnavailable` (PaddleOCR engine)
+- `ocr_service.py` — `OCRService` singleton, circuit breaker, `batch_ocr_page()`
 - `injection_scanner.py` — `scan_injection_sources()` (metadata, links, annotations)
-- `verdict_engine.py` — `classify_text_layer()`, `compute_verdict()`, `build_clean_text()`, `MatchedWord`
+- `verdict_engine.py` — `classify_text_layer()`, `compute_verdict()`, `build_clean_text()`, `excluded_findings()`, `MatchedWord`, `VERIFIED`, `CORROBORATED_RENDER`, `OCR_ONLY`, `MISMATCH`, `TEXT_ONLY`, `NOT_VISIBLE`
 - `rules.py`, `render.py`, `verdict.py` — re-export shims (backward compatibility)
 
 ## OCR Service Contract (`ocr_service.py`)
 - `OCRService()` — thread-safe singleton (double-checked locking)
 - `warm_up()` — pre-load PaddleOCR model; call at FastAPI lifespan startup
-- `batch_ocr_page(image_rgb, regions, page)` → `List[OcrBox]` — one inference per page
+- `batch_ocr_page(image_rgb, regions, page)` → `List[OcrBox]` — one inference per page. Raises `OcrUnavailable` on engine failure (no silent `[]`)
 - `health_check()` → `dict` — `{ready, model_loaded, circuit_state, failures, total_calls}`
 - Circuit breaker: 3 failures → 30s open → empty results (text-layer fallback)
 - Config: `ocr_timeout`, `ocr_circuit_failure_threshold`, `ocr_circuit_open_seconds`, `ocr_batch_enabled`

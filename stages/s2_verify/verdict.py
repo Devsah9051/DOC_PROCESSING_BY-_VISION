@@ -5,11 +5,13 @@ from stages.s2_verify.verdict_engine import (
     classify_text_layer,
     compute_verdict,
     build_clean_text,
+    excluded_findings,
     _reading_order_text,
     _sort_column,
     _iou,
     _fuzzy,
     VERIFIED,
+    CORROBORATED_RENDER,
     OCR_ONLY,
     MISMATCH,
     TEXT_ONLY,
@@ -19,8 +21,9 @@ from stages.s2_verify.verdict_engine import (
 
 __all__ = [
     "MatchedWord", "classify_text_layer", "compute_verdict",
-    "build_clean_text", "_reading_order_text", "_sort_column",
+    "build_clean_text", "excluded_findings",
+    "_reading_order_text", "_sort_column",
     "_iou", "_fuzzy",
-    "VERIFIED", "OCR_ONLY", "MISMATCH", "TEXT_ONLY",
+    "VERIFIED", "CORROBORATED_RENDER", "OCR_ONLY", "MISMATCH", "TEXT_ONLY",
     "NOT_VISIBLE", "ICON_GLYPH",
 ]

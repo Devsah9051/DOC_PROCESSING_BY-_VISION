@@ -122,5 +122,5 @@
 
 ## Checkpoint Status
 **Status:** OPERATIONAL — spec Section 9 core features implemented
-**Last Verified:** 2026-11-28 — All 13 Stage 5 tests pass; 146 total tests pass (143 passed, 3 skipped without PostgreSQL)
+**Last Verified:** 2026-11-28 — All 13 Stage 5 tests pass; 199 total tests pass (196 passed, 3 skipped without PostgreSQL)
 **Next Review:** When taxonomy is expanded or verifier integration needed

@@ -6,8 +6,8 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from app.config import config
-from app.circuit_breaker import CircuitBreaker
-from stages.s2_verify.ocr import OcrBox, _scale, _parse_ocr_result
+from app.circuit_breaker import CircuitBreaker, get_ocr_breaker
+from stages.s2_verify.ocr import OcrBox, _scale, _parse_ocr_result, OcrUnavailable
 
 
 class OCRService:
@@ -17,11 +17,7 @@ class OCRService:
     _lock = threading.Lock()
     _model_lock = threading.Lock()
     _model = None
-    _circuit = CircuitBreaker(
-        failure_threshold=config.ocr_circuit_failure_threshold,
-        open_seconds=config.ocr_circuit_open_seconds,
-        name="ocr",
-    )
+    _circuit = get_ocr_breaker()
     _ready = False
     _total_calls = 0
     _total_failures = 0
@@ -63,7 +59,7 @@ class OCRService:
     def batch_ocr_page(
         self, image_rgb: np.ndarray, regions: List[Tuple[list, str]], page: int
     ) -> List[OcrBox]:
-        """Run ONE OCR inference on the full page. Falls back to empty if circuit open."""
+        """Run ONE OCR inference on the full page. Raises OcrUnavailable on failure."""
         if not self._check_circuit():
             return []
         if not regions:
@@ -75,9 +71,11 @@ class OCRService:
         try:
             model = self._get_model()
             res = model.predict(image_rgb)
-        except Exception:
+        except OcrUnavailable:
+            raise
+        except Exception as e:
             self._record_failure()
-            return []
+            raise OcrUnavailable(f"OCR inference failed: {e}")
 
         raw_boxes: List[tuple] = []
         if res:

@@ -5,7 +5,7 @@ from typing import List, Set, Tuple
 import pymupdf
 
 from app.config import config
-from stages.s2_verify.ocr import ocr_region, OcrBox
+from stages.s2_verify.ocr import ocr_region, OcrBox, OcrUnavailable
 from stages.s2_verify.render_engine import render_page
 
 MIN_TEXT_LAYER_WORDS = 3
@@ -90,13 +90,14 @@ def run_ocr_gate(
     audit_sample: Set[int],
     cfg,
     all_injection_texts: List[str],
-) -> Tuple[List[OcrBox], dict]:
-    """3.7 OCR gate: determine regions, run batch OCR, return (ocr_boxes, page_ocr_used)."""
+) -> Tuple[List[OcrBox], dict, Set[int]]:
+    """3.7 OCR gate: determine regions, run batch OCR, return (ocr_boxes, page_ocr_used, ocr_failed_pages)."""
     from stages.s2_verify.ocr_service import get_ocr_service
 
     ocr_service = get_ocr_service()
     ocr_boxes: List[OcrBox] = []
     page_ocr_used: dict = {}
+    ocr_failed_pages: Set[int] = set()
 
     for pno in range(len(doc)):
         page = doc[pno]
@@ -107,12 +108,19 @@ def run_ocr_gate(
         regions = _determine_regions(page, words, orig, erased, needs_ocr, audit_sample, cfg)
 
         page_had_ocr = False
-        if regions and ocr_service._check_circuit():
-            page_boxes = ocr_service.batch_ocr_page(orig, regions, pno)
-            for ob in page_boxes:
-                ocr_boxes.append(ob)
-                all_injection_texts.append(ob.text)
-                page_had_ocr = True
+        circuit_open = not ocr_service._check_circuit()
+        if regions and not circuit_open:
+            try:
+                page_boxes = ocr_service.batch_ocr_page(orig, regions, pno)
+                for ob in page_boxes:
+                    ocr_boxes.append(ob)
+                    all_injection_texts.append(ob.text)
+                    page_had_ocr = True
+            except OcrUnavailable:
+                ocr_failed_pages.add(pno)
+        elif regions and circuit_open:
+            # Circuit open: OCR not available for this page
+            ocr_failed_pages.add(pno)
         page_ocr_used[pno] = page_had_ocr
 
-    return ocr_boxes, page_ocr_used
+    return ocr_boxes, page_ocr_used, ocr_failed_pages

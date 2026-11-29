@@ -19,7 +19,10 @@ Validates uploaded files before any processing.
 - Register version in version_registry (compare-and-swap)
 
 ## Entry Point
-`intake(file_bytes, filename, upload_id, cfg)` → `IntakeContext` (includes `sanitized_artifact` and `scan_findings`)
+`intake(file_bytes, filename, upload_id, cfg, job=None)` → `IntakeContext` (includes `sanitized_artifact` and `scan_findings`)
+
+- `scan_enabled` gating (default `false`): when `false`, no YARA/CDR scan runs; original bytes pass through as `SanitizedArtifact` with `raw_sha256` set for audit provenance
+- When `scan_enabled=True`, synchronous 4-stage scan (magic-byte → zip-bomb → yara → CDR) runs before version registration
 
 ## Outcomes
 - **READY** — passed all checks; `cdr_applied=False` means text layer intact for fast path

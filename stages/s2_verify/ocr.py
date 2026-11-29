@@ -11,6 +11,11 @@ from rapidfuzz import fuzz
 from app.config import config
 from app.db import pool  # noqa: F401  (ensures db importable; pool used by app)
 
+
+class OcrUnavailable(Exception):
+    """Raised when OCR cannot be performed (engine missing, model load failure, etc.)."""
+
+
 @dataclass
 class OcrBox:
     page: int
@@ -75,12 +80,16 @@ def _parse_ocr_result(res) -> List[tuple]:
 
 
 def ocr_image(image_rgb: np.ndarray) -> List[tuple]:
-    """Run PaddleOCR on an RGB image. Returns list of (bbox_px, text, conf)."""
+    """Run PaddleOCR on an RGB image. Returns list of (bbox_px, text, conf).
+
+    Raises OcrUnavailable if the OCR engine cannot be initialised or fails.
+    Never silently returns [] on engine error.
+    """
     try:
         ocr = _get_ocr()
         res = ocr.predict(image_rgb)
-    except Exception:
-        return []
+    except Exception as e:
+        raise OcrUnavailable(f"OCR engine unavailable: {e}")
     boxes: List[tuple] = []
     if not res:
         return boxes
@@ -90,15 +99,23 @@ def ocr_image(image_rgb: np.ndarray) -> List[tuple]:
 
 
 def ocr_region(image_rgb: np.ndarray, region_pts: List[float], page: int) -> List[OcrBox]:
-    """OCR a rectangular region (page pts). Map boxes back to page coords."""
+    """OCR a rectangular region (page pts). Map boxes back to page coords.
+
+    Points are multiplied by scale to get pixels (not divided), clamped to the
+    image bounds, and OCR boxes are mapped back with (bx + x0) / scale.
+    """
     scale = _scale()
-    x0, y0, x1, y1 = [c / scale for c in region_pts]
-    x0i, y0i, x1i, y1i = [int(round(c)) for c in (x0, y0, x1, y1)]
-    crop = image_rgb[max(y0i, 0):max(y1i, 0), max(x0i, 0):max(x1i, 0)]
+    x0, y0, x1, y1 = [c * scale for c in region_pts]
+    h, w = image_rgb.shape[:2]
+    x0i = max(0, min(int(round(x0)), w - 1))
+    y0i = max(0, min(int(round(y0)), h - 1))
+    x1i = max(x0i + 1, min(int(round(x1)), w))
+    y1i = max(y0i + 1, min(int(round(y1)), h))
+    crop = image_rgb[y0i:y1i, x0i:x1i]
     if crop.size == 0:
         return []
     out: List[OcrBox] = []
     for (bx0, by0, bx1, by1), text, conf in ocr_image(crop):
-        px = [bx0 / scale + x0, by0 / scale + y0, bx1 / scale + x0, by1 / scale + y0]
+        px = [(bx0 + x0) / scale, (by0 + y0) / scale, (bx1 + x0) / scale, (by1 + y0) / scale]
         out.append(OcrBox(page=page, bbox=[round(v, 2) for v in px], text=text, confidence=round(conf, 3)))
     return out

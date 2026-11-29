@@ -69,25 +69,25 @@ def db_execute(operation: str, fn, *args, fallback=None, **kwargs):
 
 # ---- queries ----
 
-def cache_get(sha256: str, pipeline_version: str, rules_version: str):
+def cache_get(sha256: str, pipeline_version: str, rules_version: str, parser_build_id: str = ""):
     with pool().connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT output_json FROM resume_cache "
-                "WHERE sha256=%s AND pipeline_version=%s AND rules_version=%s",
-                (sha256, pipeline_version, rules_version),
+                "WHERE sha256=%s AND pipeline_version=%s AND rules_version=%s AND parser_build_id=%s",
+                (sha256, pipeline_version, rules_version, parser_build_id),
             )
             row = cur.fetchone()
             return row[0] if row else None
 
 
-def cache_insert(sha256: str, pipeline_version: str, rules_version: str, output_json: str):
+def cache_insert(sha256: str, pipeline_version: str, rules_version: str, output_json: str, parser_build_id: str = ""):
     with pool().connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO resume_cache (sha256, pipeline_version, rules_version, output_json) "
-                "VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                (sha256, pipeline_version, rules_version, output_json),
+                "INSERT INTO resume_cache (sha256, pipeline_version, rules_version, parser_build_id, output_json) "
+                "VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                (sha256, pipeline_version, rules_version, parser_build_id, output_json),
             )
             conn.commit()
 
@@ -96,6 +96,7 @@ def audit_insert(upload_id: str, sha256: str, status: str, rules: list, quaranti
     """Write an audit entry through the append-only log (canonical store).
 
     governance_audit_log is now a VIEW over append_only_log; all new writes go here.
+    Fail closed: any error propagates to the caller.
     """
     import json
     import time
@@ -114,26 +115,7 @@ def audit_insert(upload_id: str, sha256: str, status: str, rules: list, quaranti
         },
         "created_at": time.time(),
     }
-    try:
-        append_log("GATE_DECISION", entry_payload["payload"])
-    except Exception:
-        # Fallback: try direct insert if append_log not yet initialised
-        with pool().connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "INSERT INTO append_only_log (entry_hash, prev_hash, kind, version_id, payload_json, created_at, signature) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                    (
-                        "0" * 64,
-                        "0" * 64,
-                        "GATE_DECISION",
-                        None,
-                        json.dumps(entry_payload, sort_keys=True),
-                        entry_payload["created_at"],
-                        None,
-                    ),
-                )
-            conn.commit()
+    append_log("GATE_DECISION", entry_payload["payload"])
 
 
 # ---- version registry (Section 5.3) ----

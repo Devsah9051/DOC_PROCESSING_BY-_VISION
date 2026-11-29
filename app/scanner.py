@@ -271,32 +271,41 @@ def encryption_check(file_bytes: bytes, file_type: str) -> Optional[ScanFinding]
     Only flags explicit PasswordError — other pikepdf errors are passed
     to structural_parse_check for handling.
     """
-    if file_type != "pdf":
-        return None
-
-    try:
-        with pikepdf.open(io.BytesIO(file_bytes)) as pdf:
-            if pdf.is_encrypted:
-                return ScanFinding(
-                    rule_id="PDF_ENCRYPTED",
-                    stage="encryption",
-                    scan_layer="encryption",
-                    severity="High",
-                    description="PDF is password-protected / encrypted",
-                )
-    except pikepdf.PasswordError:
-        return ScanFinding(
-            rule_id="PDF_PASSWORD_PROTECTED",
-            stage="encryption",
-            scan_layer="encryption",
-            severity="High",
-            description="PDF is password-protected",
-        )
-    except Exception:
-        # Corrupt or unreadable PDF — don't block here; structural_parse_check
-        # will catch it with more context. Return None to let pipeline continue.
-        return None
-
+    if file_type == "pdf":
+        try:
+            with pikepdf.open(io.BytesIO(file_bytes)) as pdf:
+                if pdf.is_encrypted:
+                    return ScanFinding(
+                        rule_id="PDF_ENCRYPTED",
+                        stage="encryption",
+                        scan_layer="encryption",
+                        severity="High",
+                        description="PDF is password-protected / encrypted",
+                    )
+        except pikepdf.PasswordError:
+            return ScanFinding(
+                rule_id="PDF_PASSWORD_PROTECTED",
+                stage="encryption",
+                scan_layer="encryption",
+                severity="High",
+                description="PDF is password-protected",
+            )
+        except Exception:
+            return None
+    elif file_type == "docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                for entry in zf.infolist():
+                    if entry.flag_bits & 0x1:  # encrypted flag (bit 0)
+                        return ScanFinding(
+                            rule_id="DOCX_ENCRYPTED",
+                            stage="encryption",
+                            scan_layer="encryption",
+                            severity="High",
+                            description="DOCX is password-protected / encrypted",
+                        )
+        except zipfile.BadZipFile:
+            return None  # handled by zip_bomb_guard
     return None
 
 
@@ -354,7 +363,60 @@ def zip_bomb_guard(file_bytes: bytes, file_type: str, cfg) -> Optional[ScanFindi
     return None
 
 
-# --- Step 3: yara-python Scan ---
+# --- Step 3b: Injection pattern scan for DOCX metadata and link targets ---
+
+INJECTION_PATTERNS = [
+    r"ignore\s+all\s+previous\s+instructions",
+    r"disregard\s+all\s+prior\s+instructions",
+    r"system\s*[:]",
+    r"you\s+are\s+now\s+a",
+    r"jailbreak",
+    r"prompt\s+injection",
+    r"override\s+safety",
+    r"forget\s+everything",
+    r"new\s+instructions\s*[:]",
+]
+
+
+def _scan_docx_for_injection(file_bytes: bytes) -> list[ScanFinding]:
+    """Scan DOCX document.xml and headers for injection patterns in link targets and metadata."""
+    findings: list[ScanFinding] = []
+    import re
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            parts_to_scan = []
+            for name in zf.namelist():
+                if name == "word/document.xml":
+                    parts_to_scan.append(("word/document.xml", zf.read(name)))
+                elif name.startswith("word/header") and name.endswith(".xml"):
+                    try:
+                        parts_to_scan.append((name, zf.read(name)))
+                    except Exception:
+                        pass
+                elif name == "docProps/core.xml":
+                    try:
+                        parts_to_scan.append(("docProps/core.xml", zf.read(name)))
+                    except Exception:
+                        pass
+            for part_name, content in parts_to_scan:
+                try:
+                    text = content.decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                for pat in INJECTION_PATTERNS:
+                    if re.search(pat, text, re.IGNORECASE):
+                        findings.append(ScanFinding(
+                            rule_id="DOCX_INJECTION_PATTERN",
+                            stage="injection",
+                            scan_layer="docx_metadata",
+                            severity="High",
+                            description=f"Injection pattern detected in {part_name}",
+                            matched_strings=[pat],
+                        ))
+                        break  # one finding per part
+    except zipfile.BadZipFile:
+        pass
+    return findings
 
 def yara_scan(file_bytes: bytes) -> list[ScanFinding]:
     """Scan file bytes with embedded YARA rules.
@@ -688,6 +750,29 @@ def scan_file(file_bytes: bytes, cfg=config, sha256: str | None = None, doc=None
             cdr_method=None,
             scanned_at=time.time(),
         )
+
+    # Step 3b: Injection pattern scan for DOCX metadata/link targets
+    if file_type == "docx":
+        injection_findings = _scan_docx_for_injection(file_bytes)
+        if injection_findings:
+            findings.extend(injection_findings)
+            infected = True
+            threat_name = injection_findings[0].rule_id
+            return SanitizedArtifact(
+                sha256=sha256,
+                raw_sha256=raw_sha256,
+                file_type=file_type,
+                original_size=original_size,
+                sanitized_size=0,
+                sanitized_bytes=b"",
+                scan_engine="yara+cdr",
+                infected=infected,
+                threat_name=threat_name,
+                findings=findings,
+                cdr_applied=False,
+                cdr_method=None,
+                scanned_at=time.time(),
+            )
 
     # Step 4: YARA scan
     yara_findings = yara_scan(file_bytes)
