@@ -230,6 +230,8 @@ def build_output(
         output.structure_conservation_ledger = structure_result.conservation_ledger
         output.structure_track = structure_result.track
         output.structure_proposer = structure_result.proposer
+        if config.structure_content_tree_enabled:
+            output.structure_content_tree = structure_result.content_tree
 
     # Stage 5 normalisation fields
     output.taxonomy_version = taxonomy_version or config.rules_version

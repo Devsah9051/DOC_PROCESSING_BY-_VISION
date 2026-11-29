@@ -128,6 +128,7 @@ class Phase1Output(BaseModel):
     structure_conservation_ledger: List[Dict] = []
     structure_track: Optional[str] = None
     structure_proposer: Optional[Dict] = None  # §8.7 proposer agreement
+    structure_content_tree: Optional[Dict] = None  # §8.9 content tree (when structure_content_tree_enabled)
     # Stage 5 normalisation output (Section 9)
     taxonomy_version: Optional[str] = None
     negative_pairs_applied: List[List[str]] = []

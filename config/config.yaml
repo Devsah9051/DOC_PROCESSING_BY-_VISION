@@ -77,6 +77,7 @@ structure_layout_enabled: true
 heading_size_ratio: 1.2
 gap_ratio: 1.5
 structure_proposer_enabled: false
+structure_content_tree_enabled: false
 
 # Stage 5 normalisation (Section 9)
 normalise_jd_enabled: false

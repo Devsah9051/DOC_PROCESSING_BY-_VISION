@@ -148,7 +148,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
                 # REJECTED/EXPIRED → QUARANTINE (sealed, reason preserved)
                 out = Phase1Output(
                     sections=[], tokens=[],
-                    verdict=Verdict(status="QUARANTINE", score=10.0, rules=[ctx.outcome], reasons=[ctx.reason]),
+                    verdict=Verdict(status="QUARANTINE", score=10.0, rules=[ctx.outcome], reasons=[ctx.reason], findings=[Finding(rule_id=ctx.outcome, evidence=ctx.reason, severity="Medium")]),
                     versions=versions, timings_ms=timings_ms, prev_hash=sha256,
                     report_hash="", signature="",
                 )
@@ -188,7 +188,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         if ctx.outcome == "BLOCKED":
             out = Phase1Output(
                 sections=[], tokens=[],
-                verdict=Verdict(status="QUARANTINE", score=10.0, rules=["SCAN_INFECTED"], reasons=[ctx.reason]),
+                verdict=Verdict(status="QUARANTINE", score=10.0, rules=["SCAN_INFECTED"], reasons=[ctx.reason], findings=[Finding(rule_id=f.rule_id, evidence=f.description, severity=f.severity) for f in (ctx.scan_findings or [])]),
                 versions=versions, timings_ms=timings_ms, prev_hash=sha256,
                 report_hash="", signature="",
             )
@@ -384,7 +384,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             out = Phase1Output(
                 sections=[],
                 tokens=[],
-                verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]]),
+                verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]], findings=verdict.findings),
                 file_state=file_state,
                 versions={"pipeline_version": config.pipeline_version, "rules_version": config.rules_version},
                 timings_ms=timings_ms,
@@ -431,11 +431,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
     except Exception as exc:
         record("stage4_structure", t0)
         _log_db_error("stage4_structure", exc)
-        structure_result = StructureResult(
-            sections=[],
-            fields=[],
-            track=ctx.track,
-        )
+        structure_result = StructureResult(sections=[], fields=[], date_intervals=[], labels=[], rule_flags=[], manipulation_flags=[], conservation_ledger=[], record_root="", pii_ref="", track=ctx.track, lines=[], proposer=None, content_tree=None)
 
     sections = structure_result.sections if structure_result else []
     fields = structure_result.fields if structure_result else []
@@ -530,7 +526,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
                 # REJECTED/EXPIRED → QUARANTINE (sealed, reason preserved)
                 out = Phase1Output(
                     sections=[], tokens=[],
-                    verdict=Verdict(status="QUARANTINE", score=10.0, rules=[ctx.outcome], reasons=[ctx.reason]),
+                    verdict=Verdict(status="QUARANTINE", score=10.0, rules=[ctx.outcome], reasons=[ctx.reason], findings=[Finding(rule_id=ctx.outcome, evidence=ctx.reason, severity="Medium")]),
                     versions=versions, timings_ms=timings_ms, prev_hash=sha256,
                     report_hash="", signature="",
                 )
@@ -547,7 +543,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         doc = ctx.doc
         sanitized_artifact = ctx.sanitized_artifact
         if ctx.outcome == "BLOCKED":
-            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=["SCAN_INFECTED"], reasons=[ctx.reason]), versions=versions, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="")
+            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=["SCAN_INFECTED"], reasons=[ctx.reason], findings=[Finding(rule_id=f.rule_id, evidence=f.description, severity=f.severity) for f in (ctx.scan_findings or [])]), versions=versions, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="")
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
             if doc is not None: doc.close()
@@ -616,7 +612,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         record("stage3_post_gate", t0)
         if not post_result["proceed"]:
             file_state = post_result.get("file_state")
-            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]]), file_state=file_state, versions={"pipeline_version": config.pipeline_version, "rules_version": config.rules_version}, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="", clean_artifact_sha256=clean_artifact_sha256, raw_sha256=sha256, sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None)
+            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]], findings=verdict.findings), file_state=file_state, versions={"pipeline_version": config.pipeline_version, "rules_version": config.rules_version}, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="", clean_artifact_sha256=clean_artifact_sha256, raw_sha256=sha256, sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None)
             out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
             _fs = post_result.get("file_state"); fs_hash = state_hash(_fs.model_dump() if _fs else {})
             out.signature = seal_fields(out.report_hash, fs_hash, versions)
@@ -637,7 +633,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
     except Exception as exc:
         record("stage4_structure", t0)
         _log_db_error("stage4_structure", exc)
-        structure_result = StructureResult(sections=[], fields=[], track=ctx.track)
+        structure_result = StructureResult(sections=[], fields=[], date_intervals=[], labels=[], rule_flags=[], manipulation_flags=[], conservation_ledger=[], record_root="", pii_ref="", track=ctx.track, lines=[], proposer=None, content_tree=None)
     sections = structure_result.sections if structure_result else []
     fields = structure_result.fields if structure_result else []
     t0 = _now_ms()

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, asdict
+import dataclasses
 from datetime import date, datetime
 from typing import List, Optional, Tuple, Dict, Set
 
@@ -293,12 +294,13 @@ class ExperienceEntry:
     """A single work experience entry."""
     org: Optional[str] = None
     role: Optional[str] = None
-    start: Optional[date] = None
-    end: Optional[date] = None
+    start: Optional[str] = None
+    end: Optional[str] = None
     duration: Optional[str] = None
     technologies: List[str] = field(default_factory=list)
     work: List[str] = field(default_factory=list)
     achievements: List[str] = field(default_factory=list)
+    is_present: bool = False
 
 
 @dataclass
@@ -306,12 +308,13 @@ class ProjectEntry:
     """A single project entry."""
     name: Optional[str] = None
     role: Optional[str] = None
-    start: Optional[date] = None
-    end: Optional[date] = None
+    start: Optional[str] = None
+    end: Optional[str] = None
     technologies: List[str] = field(default_factory=list)
     work: List[str] = field(default_factory=list)
     achievements: List[str] = field(default_factory=list)
     links: List[str] = field(default_factory=list)
+    is_present: bool = False
 
 
 @dataclass
@@ -320,8 +323,8 @@ class EducationEntry:
     institution: Optional[str] = None
     degree: Optional[str] = None
     field: Optional[str] = None
-    start: Optional[date] = None
-    end: Optional[date] = None
+    start: Optional[str] = None
+    end: Optional[str] = None
     score: Optional[str] = None
 
 
@@ -330,7 +333,7 @@ class CertificationEntry:
     """A single certification entry."""
     name: Optional[str] = None
     issuer: Optional[str] = None
-    date: Optional[date] = None
+    date: Optional[str] = None
     credential_id: Optional[str] = None
     url: Optional[str] = None
 
@@ -653,6 +656,15 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
         if len(s.text.strip()) <= len(s.name) + 2:
             rule_flags.append(RULE_R3)
 
+    # Dedup rule_flags (FIX 2)
+    seen_rules = set()
+    deduped = []
+    for r in rule_flags:
+        if r not in seen_rules:
+            seen_rules.add(r)
+            deduped.append(r)
+    rule_flags = deduped
+
     return sections, rule_flags
 
 
@@ -746,8 +758,8 @@ def _build_content_tree(
                     content.experience.append(current_entry)
                 start_raw = date_match.group(1)
                 end_raw = date_match.group(2)
-                start = _parse_date_cached(start_raw)
-                end = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
+                start_dt = _parse_date_cached(start_raw)
+                end_dt = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
                 is_present = end_raw.lower() == 'present'
                 
                 # Extract org/role from line before date
@@ -759,8 +771,8 @@ def _build_content_tree(
                 current_entry = ExperienceEntry(
                     org=org,
                     role=role,
-                    start=start,
-                    end=end,
+                    start=start_dt.isoformat() if start_dt else None,
+                    end=end_dt.isoformat() if end_dt else None,
                     is_present=is_present,
                 )
             elif current_entry:
@@ -791,16 +803,16 @@ def _build_content_tree(
             if date_match and current_proj is None:
                 start_raw = date_match.group(1)
                 end_raw = date_match.group(2)
-                start = _parse_date_cached(start_raw)
-                end = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
+                start_dt = _parse_date_cached(start_raw)
+                end_dt = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
                 is_present = end_raw.lower() == 'present'
                 
                 # Project name from line before date
                 name_part = line[:date_match.start()].strip().rstrip('|•-')
                 current_proj = ProjectEntry(
                     name=name_part,
-                    start=start,
-                    end=end,
+                    start=start_dt.isoformat() if start_dt else None,
+                    end=end_dt.isoformat() if end_dt else None,
                     is_present=is_present,
                 )
             elif current_proj:
@@ -837,8 +849,11 @@ def _build_content_tree(
             # Extract date range
             date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
             if date_match:
-                start = _parse_date_cached(date_match.group(1))
-                end = _parse_date_cached(date_match.group(2)) if date_match.group(2).lower() != 'present' else None
+                start_dt = _parse_date_cached(date_match.group(1))
+                end_dt = _parse_date_cached(date_match.group(2)) if date_match.group(2).lower() != 'present' else None
+            else:
+                start_dt = None
+                end_dt = None
             
             # Heuristics for degree/institution
             parts = [p.strip() for p in line.split('|')]
@@ -863,8 +878,8 @@ def _build_content_tree(
                 institution=institution,
                 degree=degree,
                 field=field,
-                start=start,
-                end=end,
+                start=start_dt.isoformat() if start_dt else None,
+                end=end_dt.isoformat() if end_dt else None,
                 score=score,
             ))
 
@@ -883,7 +898,9 @@ def _build_content_tree(
             
             date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b', line)
             if date_match:
-                cert_date = _parse_date_cached(date_match.group(1))
+                cert_dt = _parse_date_cached(date_match.group(1))
+            else:
+                cert_dt = None
             
             parts = [p.strip() for p in line.split('|')]
             if len(parts) >= 2:
@@ -900,7 +917,7 @@ def _build_content_tree(
             content.certifications.append(CertificationEntry(
                 name=name,
                 issuer=issuer,
-                date=cert_date,
+                date=cert_dt.isoformat() if cert_dt else None,
             ))
 
     return content
@@ -1078,8 +1095,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         end_date = as_of_date if is_present else end_parsed
         
         date_intervals.append(DateInterval(
-            start=start_parsed,
-            end=end_date,
+            start=start_parsed.isoformat() if start_parsed else None,
+            end=end_date.isoformat() if end_date else None,
             is_present=is_present,
             raw_text=f"{start_raw} - {end_raw}",
             word_ids=[start_wid] if start_wid else [],
@@ -1110,7 +1127,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         date_fields.append((field, parsed))
         
         date_intervals.append(DateInterval(
-            start=parsed,
+            start=parsed.isoformat() if parsed else None,
             end=None,
             is_present=False,
             raw_text=raw,
@@ -1310,7 +1327,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                 break
 
     # R10: Employment gap > 6 months between consecutive date interval starts
-    dated_starts = sorted([di.start for di in date_intervals if di.start])
+    dated_starts = sorted([_parse_date_cached(di.start) for di in date_intervals if di.start])
     for i in range(1, len(dated_starts)):
         gap_days = (dated_starts[i] - dated_starts[i - 1]).days
         if gap_days > 180:  # ~6 months
@@ -1341,6 +1358,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
 
         # F3: Overlapping text blocks (word bboxes overlap)
         word_bboxes = [(i, wr.bbox) for i, wr in enumerate(word_records) if len(wr.bbox) >= 4]
+        f3_found = False
         for a in range(len(word_bboxes)):
             for b in range(a + 1, len(word_bboxes)):
                 _, b1 = word_bboxes[a]
@@ -1349,7 +1367,10 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                 oy = max(0, min(b1[3], b2[3]) - max(b1[1], b2[1]))
                 if ox > 0 and oy > 0:
                     rule_flags.append(RULE_F3)
+                    f3_found = True
                     break
+            if f3_found:
+                break
 
         # F4: Text outside margins (page width 612pt, margins ~40pt)
         for line in lines:
@@ -1436,15 +1457,15 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     record_payload = {
         "sections": [s.model_dump() for s in sections],
         "fields": [f.model_dump() for f in fields],
-        "date_intervals": [
-            {
-                "start": di.start.isoformat() if di.start else None,
-                "end": di.end.isoformat() if di.end else None,
-                "is_present": di.is_present,
-                "raw_text": di.raw_text,
-            }
-            for di in date_intervals
-        ],
+"date_intervals": [
+                {
+                    "start": di.start,
+                    "end": di.end,
+                    "is_present": di.is_present,
+                    "raw_text": di.raw_text,
+                }
+                for di in date_intervals
+            ],
         "rule_flags": rule_flags,
         "manipulation_flags": [
             {"flag_id": mf.flag_id, "rule_id": mf.rule_id, "evidence": mf.evidence, "severity": mf.severity}
@@ -1469,7 +1490,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             }
             for l in lines
         ],
-        "content_tree": content_tree.model_dump() if content_tree else None,
+        "content_tree": dataclasses.asdict(content_tree) if content_tree else None,
     }
     record_root = record_hash(record_payload)
 
@@ -1497,7 +1518,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         track=track,
         lines=lines,
         proposer=proposer,
-        content_tree=content_tree.model_dump() if content_tree else None,
+        content_tree=dataclasses.asdict(content_tree) if content_tree else None,
     )
 
 
