@@ -12,7 +12,7 @@ from stages.s2_verify.text_extractor import (
     _extract_text_words,
     _image_area_ratio,
 )
-from stages.s2_verify.rules_engine import cheap_rules, font_rules, RULES, aggregate_flags
+from stages.s2_verify.rules_engine import cheap_rules, font_rules, RULES, aggregate_flags, page_shape_context
 from stages.s2_verify.render_engine import (
     render_page,
     make_text_erased,
@@ -59,9 +59,18 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
         flags.append(("IMAGE_HEAVY_SCAN", ev, "low", pno))
         page_flags.append(Flag(rule_id="IMAGE_HEAVY_SCAN", evidence=ev, severity="low"))
 
+    # ADR-039 P0-4: drawings + text paint order fetched ONCE per page
+    try:
+        shape_ctx = page_shape_context(page) if words else None
+    except Exception:
+        shape_ctx = None
     try:
         for w in words:
-            for r in cheap_rules(w, rect, page):
+            for r in cheap_rules(w, rect, page, shape_ctx=shape_ctx):
+                if r.rule_id == "COVERED_BY_SHAPE":
+                    # decided after the render witness (ghost diff) below
+                    w["_covered_ev"] = r.evidence
+                    continue
                 flags.append((r.rule_id, r.evidence, r.severity, pno))
                 w["flags"].append(r.rule_id)
                 page_flags.append(Flag(rule_id=r.rule_id, evidence=r.evidence, severity=r.severity))
@@ -118,6 +127,20 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                 pass
     except Exception:
         pass
+
+    # COVERED_BY_SHAPE is a finding only when the render witness agrees the
+    # word is not visible; otherwise it is Informational evidence (weight 0).
+    for w in words:
+        ev = w.pop("_covered_ev", None)
+        if ev is None:
+            continue
+        if w.get("visible") is False:
+            rid, sev = "COVERED_BY_SHAPE", "medium"
+        else:
+            rid, sev = "COVERED_BY_SHAPE_INFO", "informational"
+        flags.append((rid, ev, sev, pno))
+        w["flags"].append(rid)
+        page_flags.append(Flag(rule_id=rid, evidence=ev, severity=sev))
 
     page_images[pno] = (orig, erased, needs_ocr)
     page_reports.append(

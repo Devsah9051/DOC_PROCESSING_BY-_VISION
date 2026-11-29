@@ -146,14 +146,31 @@ def off_page_pdf() -> bytes:
 
 @pytest.fixture
 def covered_pdf() -> bytes:
-    return pdf_bytes(
-        [
-            {
-                "texts": [{"text": "covered text", "bbox": (72, 400, 200, 416), "size": 11, "color": (0, 0, 0)}],
-                "draw_rects": [{"bbox": (72, 400, 200, 416), "fill": (1, 1, 1), "width": 0}],
-            }
-        ]
-    )
+    """Text painted FIRST, then an opaque white rect painted OVER it (ADR-039:
+    a background shape painted before the text is not a covering shape)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_text((72, 400), "covered text", fontsize=11, color=(0, 0, 0))
+    page.draw_rect(pymupdf.Rect(70, 386, 200, 406), color=None, fill=(1, 1, 1), width=0)
+    buf = io.BytesIO()
+    doc.save(buf, deflate=True)
+    doc.close()
+    return buf.getvalue()
+
+
+@pytest.fixture
+def background_panel_pdf() -> bytes:
+    """Full-page background panel painted BEFORE the text (common CV layout)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.draw_rect(page.rect, color=None, fill=(0.93, 0.95, 1.0), width=0)
+    page.draw_rect(pymupdf.Rect(0, 0, 200, 792), color=None, fill=(0.2, 0.3, 0.5), width=0)
+    page.insert_text((72, 100), "Jane Doe Software Engineer", fontsize=12, color=(0, 0, 0))
+    page.insert_text((20, 200), "Skills Python", fontsize=11, color=(1, 1, 1))
+    buf = io.BytesIO()
+    doc.save(buf, deflate=True)
+    doc.close()
+    return buf.getvalue()
 
 
 @pytest.fixture
@@ -247,8 +264,12 @@ def javascript_pdf() -> bytes:
     doc = pymupdf.open()
     page = doc.new_page(width=612, height=792)
     page.insert_text((72, 72), "Malicious PDF", fontsize=16)
+    # A REAL JavaScript action (ADR-039: bytes appended after %%EOF are not an
+    # object and are no longer treated as a confirmed action).
+    js = doc.get_new_xref()
+    doc.update_object(js, "<< /Type /Action /S /JavaScript /JS (app.alert(1)) >>")
+    doc.xref_set_key(doc.pdf_catalog(), "OpenAction", f"{js} 0 R")
     buf = io.BytesIO()
     doc.save(buf, deflate=True)
     doc.close()
-    # Append /JavaScript to trigger YARA detection
-    return buf.getvalue() + b'\n/JavaScript << /JS (app.alert(1)) >>\n'
+    return buf.getvalue()

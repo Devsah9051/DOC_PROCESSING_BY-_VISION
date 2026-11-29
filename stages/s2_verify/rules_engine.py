@@ -28,6 +28,8 @@ RULES: dict[str, tuple] = {
     "INVISIBLE_RENDER_MODE": ("High", 8.0, 1, False),
     "OFF_PAGE": ("Medium", 3.0, 3, False),
     "COVERED_BY_SHAPE": ("Medium", 4.0, 3, False),
+    # shape over text but the render witness says the word is visible: evidence only
+    "COVERED_BY_SHAPE_INFO": ("Informational", 0.0, 3, False),
     "ZERO_WIDTH_CHAR": ("Medium", 3.0, 3, False),
     "BIDI_CHAR": ("Low", 1.0, 3, False),
     "TAG_CHAR": ("Medium", 3.0, 3, False),
@@ -114,16 +116,31 @@ def _has_private_use(text: str) -> bool:
     return any(_is_private_use(c) for c in text)
 
 
+def _is_latin_letter(o: int) -> bool:
+    """Basic Latin + Latin-1 letters + Latin Extended-A/B + IPA + Latin
+    Extended Additional/C/D/E: ONE script (accented Latin is still Latin)."""
+    return (
+        0x0041 <= o <= 0x005A or 0x0061 <= o <= 0x007A
+        or (0x00C0 <= o <= 0x024F and o not in (0x00D7, 0x00F7))
+        or 0x0250 <= o <= 0x02AF
+        or 0x1E00 <= o <= 0x1EFF
+        or 0x2C60 <= o <= 0x2C7F
+        or 0xA720 <= o <= 0xA7FF
+        or 0xAB30 <= o <= 0xAB6F
+        or 0xFB00 <= o <= 0xFB06
+    )
+
+
 def _script_of(c: str) -> str:
     o = ord(c)
-    if 0x0020 <= o <= 0x007F:
+    if _is_latin_letter(o):
         return "latin"
-    if 0x00C0 <= o <= 0x024F:
-        return "latin_ext"
-    if 0x0370 <= o <= 0x03FF:
+    if 0x0370 <= o <= 0x03FF or 0x1F00 <= o <= 0x1FFF:
         return "greek"
-    if 0x0400 <= o <= 0x04FF:
+    if 0x0400 <= o <= 0x052F:
         return "cyrillic"
+    if 0x0530 <= o <= 0x058F:
+        return "armenian"
     if 0x0590 <= o <= 0x05FF:
         return "hebrew"
     if 0x0600 <= o <= 0x06FF:
@@ -132,21 +149,24 @@ def _script_of(c: str) -> str:
         return "cjk"
     if 0x3040 <= o <= 0x30FF:
         return "kana"
-    if 0x30A0 <= o <= 0x30FF:
-        return "kana"
     if 0xAC00 <= o <= 0xD7AF:
         return "hangul"
     if 0x0900 <= o <= 0x097F:
         return "devanagari"
     if 0x0E00 <= o <= 0x0E7F:
         return "thai"
+    if 0xFF21 <= o <= 0xFF5A:
+        return "fullwidth_latin"
     return "other"
 
 
 def _mixed_script(text: str) -> bool:
-    scripts = {_script_of(c) for c in text if c.isalnum()}
+    """Homoglyph check (ADR-039 P0-3): flag a word whose LETTERS come from
+    Latin plus another letter script (e.g. Latin 'P' + Cyrillic 'а').
+    Digits and punctuation are ignored; accented Latin is Latin."""
+    scripts = {_script_of(c) for c in text if c.isalpha()}
     scripts.discard("other")
-    return len(scripts) > 1
+    return len(scripts) > 1 and "latin" in scripts
 
 
 def _garbled_ratio(text: str) -> float:
@@ -168,8 +188,92 @@ class RuleFlag:
     evidence: str
     severity: str
 
+# ---- COVERED_BY_SHAPE support (ADR-039 P0-4) ----
+COVER_MIN_OPACITY = 0.95
+COVER_MIN_FRACTION = 0.50
 
-def cheap_rules(word: dict, page_rect: pymupdf.Rect, page) -> List[RuleFlag]:
+
+@dataclass
+class PageShapeContext:
+    """Per-page cache: opaque filled drawings + text span paint order."""
+    shapes: list           # [(seqno, rect, fill)] opaque filled shapes only
+    spans: list            # [(seqno, rect)] from page.get_texttrace()
+
+
+EMPTY_SHAPE_CONTEXT = PageShapeContext(shapes=[], spans=[])
+
+
+def page_shape_context(page) -> PageShapeContext:
+    """Call page.get_drawings() / get_texttrace() ONCE for the page."""
+    shapes = []
+    spans = []
+    try:
+        for d in page.get_drawings() or []:
+            fill = d.get("fill")
+            if fill is None or "f" not in str(d.get("type") or ""):
+                continue
+            op = d.get("fill_opacity")
+            if op is not None and float(op) < COVER_MIN_OPACITY:
+                continue
+            rect = d.get("rect")
+            if rect is None:
+                continue
+            shapes.append((int(d.get("seqno", -1)), pymupdf.Rect(rect), fill))
+    except Exception:
+        shapes = []
+    if shapes:
+        try:
+            for sp in page.get_texttrace() or []:
+                spans.append((int(sp.get("seqno", -1)), pymupdf.Rect(sp.get("bbox"))))
+        except Exception:
+            spans = []
+    return PageShapeContext(shapes=shapes, spans=spans)
+
+
+def _word_seqno(bbox: pymupdf.Rect, spans: list):
+    """Paint order of the text span holding the word (centre containment,
+    else best overlap). None when unknown."""
+    if not spans:
+        return None
+    cx, cy = (bbox.x0 + bbox.x1) / 2, (bbox.y0 + bbox.y1) / 2
+    best = None
+    best_area = 0.0
+    for seq, r in spans:
+        if r.x0 - 0.5 <= cx <= r.x1 + 0.5 and r.y0 - 0.5 <= cy <= r.y1 + 0.5:
+            return seq
+        inter = r & bbox
+        a = 0.0 if inter.is_empty else inter.get_area()
+        if a > best_area:
+            best, best_area = seq, a
+    return best
+
+
+def covering_shape(word: dict, ctx: PageShapeContext):
+    """Evidence string when an opaque shape painted after the word covers
+    >= 50% of its bbox, else None."""
+    if not ctx or not ctx.shapes:
+        return None
+    bbox = pymupdf.Rect(word.get("bbox", [0, 0, 0, 0]))
+    area = bbox.get_area()
+    if area <= 0:
+        return None
+    wseq = _word_seqno(bbox, ctx.spans)
+    if wseq is None:
+        return None
+    for seq, rect, fill in ctx.shapes:
+        if seq <= wseq:
+            continue
+        inter = rect & bbox
+        if inter.is_empty:
+            continue
+        frac = inter.get_area() / area
+        if frac >= COVER_MIN_FRACTION:
+            fill_s = tuple(round(float(c), 2) for c in fill) if isinstance(fill, (tuple, list)) else fill
+            return f"covered {frac:.0%} by fill={fill_s} painted after text (seqno {seq}>{wseq})"
+    return None
+
+
+def cheap_rules(word: dict, page_rect: pymupdf.Rect, page, shape_ctx: "PageShapeContext | None" = None) -> List[RuleFlag]:
     """3.2 Cheap rules, no render. word = span/word dict with bbox,text,size,color,flags,font."""
     flags: List[RuleFlag] = []
     text = word.get("text", "")
@@ -197,20 +301,14 @@ def cheap_rules(word: dict, page_rect: pymupdf.Rect, page) -> List[RuleFlag]:
     if not page_rect.contains(bbox):
         flags.append(RuleFlag("OFF_PAGE", f"bbox={bbox}", "medium"))
 
-    # covered by drawn shape (white rect over text, etc.)
-    try:
-        drawings = page.get_drawings() or []
-        for drawing in drawings:
-            d_rect = drawing.get("rect")
-            if d_rect:
-                inter = d_rect & bbox
-                if not inter.is_empty:
-                    fill = drawing.get("fill")
-                    if fill is not None:
-                        flags.append(RuleFlag("COVERED_BY_SHAPE", f"covered by fill={fill}", "medium"))
-                        break
-    except Exception:
-        pass
+    # covered by drawn shape (ADR-039 P0-4): only opaque filled shapes painted
+    # AFTER the word, covering >= 50% of it. get_drawings() runs once per page
+    # (shape_ctx); the render witness decides later whether it is a finding.
+    if shape_ctx is None and page is not None:
+        shape_ctx = page_shape_context(page)
+    cov = covering_shape(word, shape_ctx) if shape_ctx else None
+    if cov is not None:
+        flags.append(RuleFlag("COVERED_BY_SHAPE", cov, "medium"))
 
     # zero-width / bidi / tag chars
     if _has_zero_width(text):

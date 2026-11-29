@@ -34,8 +34,8 @@ rule pdf_javascript_high {
         description = "Detects embedded JavaScript in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $js = /\/JS\s*/
-        $javascript = /\/JavaScript\s*/
+        $js = /\/JS[\s\/<>\[\]()%]/
+        $javascript = /\/JavaScript[\s\/<>\[\]()%]/
     condition:
         any of them
 }
@@ -55,7 +55,7 @@ rule pdf_launch_high {
         description = "Detects PDF Launch action (High - quarantine)"
         severity = "High"
     strings:
-        $launch = /\/Launch\s*/
+        $launch = /\/Launch[\s\/<>\[\]()%]/
     condition:
         $launch
 }
@@ -65,7 +65,7 @@ rule pdf_richmedia_high {
         description = "Detects RichMedia in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $richmedia = /\/RichMedia\s*/
+        $richmedia = /\/RichMedia[\s\/<>\[\]()%]/
     condition:
         $richmedia
 }
@@ -75,7 +75,7 @@ rule pdf_embeddedfile_high {
         description = "Detects EmbeddedFiles in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $embeddedfiles = /\/EmbeddedFiles\s*/
+        $embeddedfiles = /\/EmbeddedFiles[\s\/<>\[\]()%]/
     condition:
         $embeddedfiles
 }
@@ -85,7 +85,7 @@ rule pdf_xfa_high {
         description = "Detects XFA forms in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $xfa = /\/XFA\s*/
+        $xfa = /\/XFA[\s\/<>\[\]()%]/
     condition:
         $xfa
 }
@@ -95,7 +95,7 @@ rule pdf_aa_high {
         description = "Detects PDF AA (Additional Actions) (High - quarantine)"
         severity = "High"
     strings:
-        $aa = /\/AA\s*/
+        $aa = /\/AA[\s\/<>\[\]()%]/
     condition:
         $aa
 }
@@ -138,10 +138,10 @@ rule vba_macro_high {
         description = "Detects VBA macros in DOCX (High - quarantine)"
         severity = "High"
     strings:
-        $vba = /VBA/
-        $vbaproj = /vbaProject\.bin/
+        $vbaproj = "vbaProject.bin" nocase
+        $vbadata = "vbaData.xml" nocase
     condition:
-        any of them
+        (uint32(0) == 0x04034b50 or uint32(0) == 0xe011cfd0) and any of them
 }
 
 rule dde_auto_high {
@@ -149,9 +149,9 @@ rule dde_auto_high {
         description = "Detects DDEAUTO in DOCX (High - quarantine)"
         severity = "High"
     strings:
-        $dde = /DDEAUTO/
+        $dde = "DDEAUTO" nocase
     condition:
-        $dde
+        (uint32(0) == 0x04034b50 or uint32(0) == 0xe011cfd0) and $dde
 }
 
 rule external_link_medium {
@@ -171,9 +171,12 @@ rule zip_path_traversal_high {
         description = "Detects path traversal in ZIP entries (High - quarantine)"
         severity = "High"
     strings:
-        $traversal = ".."
+        // ".." path segment inside a ZIP local-file-header (30-byte header) or
+        // central-directory (46-byte header) file name - never matches PDF/TXT.
+        $lfh = /PK\\x03\\x04.{26}[^\\x00]{0,255}\\.\\.[\\x2f\\x5c]/s
+        $cdh = /PK\\x01\\x02.{42}[^\\x00]{0,255}\\.\\.[\\x2f\\x5c]/s
     condition:
-        any of them
+        uint32(0) == 0x04034b50 and any of them
 }
 
 rule docx_custom_props_medium {
@@ -418,11 +421,170 @@ def _scan_docx_for_injection(file_bytes: bytes) -> list[ScanFinding]:
         pass
     return findings
 
-def yara_scan(file_bytes: bytes) -> list[ScanFinding]:
+# PDF action rules (ADR-039 P0-2): a raw-byte hit is only a signal; the key
+# must be confirmed in a decompressed object dictionary (or the trailer).
+PDF_ACTION_RULES: dict[str, tuple[str, ...]] = {
+    "pdf_javascript_high": ("JS", "JavaScript"),
+    "pdf_launch_high": ("Launch",),
+    "pdf_richmedia_high": ("RichMedia",),
+    "pdf_embeddedfile_high": ("EmbeddedFiles",),
+    "pdf_xfa_high": ("XFA",),
+    "pdf_aa_high": ("AA",),
+}
+# PDF name followed by a PDF delimiter (so /AAAAAA+Font or /JSmith never match)
+_PDF_KEY_RE = None
+
+
+def _pdf_key_re():
+    global _PDF_KEY_RE
+    if _PDF_KEY_RE is None:
+        import re
+        names = sorted({n for ns in PDF_ACTION_RULES.values() for n in ns}, key=len, reverse=True)
+        _PDF_KEY_RE = re.compile(r"/(" + "|".join(names) + r")(?=[\s/<>\[\]()%]|$)")
+    return _PDF_KEY_RE
+
+
+def pdf_action_keys(file_bytes: bytes, doc=None) -> "set[str] | None":
+    """Return the PDF action keys present in decompressed object dictionaries.
+
+    Returns None when the PDF cannot be parsed into objects: confirmation is
+    then impossible and callers must fail closed (keep raw hits High).
+
+    Uses pymupdf ``xref_object(x, compressed=False)`` for every xref (this also
+    resolves objects stored inside compressed object streams) plus the trailer.
+    Stream *contents* are not inspected, so random bytes inside compressed
+    content/font streams can never produce a key.
+    """
+    keys: set[str] = set()
+    own = False
+    try:
+        if doc is None:
+            doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+            own = True
+        rx = _pdf_key_re()
+        sources = []
+        try:
+            sources.append(doc.pdf_trailer() or "")
+        except Exception:
+            pass
+        for xref in range(1, doc.xref_length()):
+            try:
+                sources.append(doc.xref_object(xref, compressed=False) or "")
+            except Exception:
+                continue
+        for src in sources:
+            for m in rx.finditer(src):
+                keys.add(m.group(1))
+    except Exception:
+        return None
+    finally:
+        if own and doc is not None:
+            try:
+                doc.close()
+            except Exception:
+                pass
+    return keys
+
+
+def _docx_dde_fields(file_bytes: bytes) -> bool:
+    """True when a decompressed DOCX XML part carries a DDE / DDEAUTO field."""
+    import re
+    rx = re.compile(r"\bDDE(AUTO)?\b", re.IGNORECASE)
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            for name in zf.namelist():
+                if not name.endswith(".xml") or not name.startswith("word/"):
+                    continue
+                try:
+                    text = zf.read(name).decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                for instr in re.findall(r"<w:instrText[^>]*>([^<]*)</w:instrText>|w:instr=\"([^\"]*)\"", text):
+                    if any(rx.search(part or "") for part in instr):
+                        return True
+    except Exception:
+        return False
+    return False
+
+
+def yara_scan(file_bytes: bytes, file_type: str | None = None, doc=None) -> list[ScanFinding]:
     """Scan file bytes with embedded YARA rules.
 
     Returns list of findings with refined severity (High vs Medium).
+
+    ADR-039 P0-2 scoping:
+    - PDF action rules (/JS, /JavaScript, /Launch, /RichMedia, /EmbeddedFiles,
+      /XFA, /AA) stay High only when the key is confirmed in a decompressed
+      object dictionary; unconfirmed raw-byte hits are kept as Informational
+      evidence. Keys found only inside compressed object streams are added
+      (new coverage). On non-PDF files these rules are Informational.
+    - VBA / DDEAUTO / ZIP traversal rules only match ZIP/OLE containers (rule
+      conditions); DDE fields are also checked in decompressed DOCX XML.
     """
+    if file_type is None:
+        try:
+            file_type = magic_byte_check(file_bytes)[0]
+        except Exception:
+            file_type = None
+    raw = _yara_raw_scan(file_bytes)
+
+    confirmed: set[str] = set()
+    unparseable = False
+    if file_type == "pdf":
+        keys = pdf_action_keys(file_bytes, doc=doc)
+        if keys is None:
+            unparseable = True  # cannot confirm -> fail closed (raw hits stay High)
+        else:
+            confirmed = keys
+
+    findings: list[ScanFinding] = []
+    raw_rules: set[str] = set()
+    for f in raw:
+        rule = f.rule_id[len("YARA_"):].lower()
+        raw_rules.add(rule)
+        if rule in PDF_ACTION_RULES:
+            keys = PDF_ACTION_RULES[rule]
+            if file_type == "pdf" and unparseable:
+                f.description = f"{f.description} (PDF not parseable: raw hit kept)"
+            elif file_type == "pdf" and any(k in confirmed for k in keys):
+                f.description = f"{f.description} (confirmed in object dictionary)"
+            else:
+                f.severity = "Informational"
+                f.description = (
+                    f"{f.description} (raw-byte match not confirmed in any object dictionary)"
+                    if file_type == "pdf" else f"{f.description} (not a PDF container)"
+                )
+        findings.append(f)
+
+    # Keys present only in decompressed object dictionaries (e.g. inside a
+    # compressed object stream): the raw layer could not see them.
+    if file_type == "pdf":
+        for rule, keys in PDF_ACTION_RULES.items():
+            hit = [k for k in keys if k in confirmed]
+            if hit and rule not in raw_rules:
+                findings.append(ScanFinding(
+                    rule_id=f"YARA_{rule.upper()}",
+                    stage="yara",
+                    scan_layer="yara",
+                    severity="High",
+                    description=f"PDF /{hit[0]} confirmed in decompressed object dictionary",
+                    matched_strings=[f"/{k}" for k in hit],
+                ))
+
+    if file_type == "docx" and "dde_auto_high" not in raw_rules and _docx_dde_fields(file_bytes):
+        findings.append(ScanFinding(
+            rule_id="YARA_DDE_AUTO_HIGH",
+            stage="yara",
+            scan_layer="yara",
+            severity="High",
+            description="DDE/DDEAUTO field in decompressed DOCX XML",
+            matched_strings=["DDEAUTO"],
+        ))
+    return findings
+
+
+def _yara_raw_scan(file_bytes: bytes) -> list[ScanFinding]:
+    """Raw-byte YARA pass (signal layer)."""
     findings: list[ScanFinding] = []
     try:
         rules = _get_yara_rules()
@@ -775,7 +937,7 @@ def scan_file(file_bytes: bytes, cfg=config, sha256: str | None = None, doc=None
             )
 
     # Step 4: YARA scan
-    yara_findings = yara_scan(file_bytes)
+    yara_findings = yara_scan(file_bytes, file_type=file_type, doc=doc)
     findings.extend(yara_findings)
 
     high_findings = [f for f in yara_findings if f.severity == "High"]

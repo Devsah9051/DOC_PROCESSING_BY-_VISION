@@ -182,10 +182,27 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         high_severity_patterns = (b"/JS", b"/JavaScript", b"/Launch", b"/EmbeddedFiles")
         informational_patterns = (b"/OpenAction",)
 
-        # Check high-severity patterns first — any match → BLOCKED
+        # Check high-severity patterns first — a match BLOCKS only when the key
+        # is confirmed in a decompressed object dictionary (ADR-039 P0-2);
+        # unconfirmed raw-byte hits stay as Informational raw-layer evidence.
+        _confirmed_keys = None
         for pattern in high_severity_patterns:
             if pattern in file_bytes:
                 pattern_name = pattern.decode("utf-8", errors="replace")
+                if _confirmed_keys is None:
+                    from app.scanner import pdf_action_keys
+                    _confirmed_keys = pdf_action_keys(file_bytes)
+                # None = not parseable -> cannot confirm -> fail closed (BLOCK)
+                if _confirmed_keys is not None and pattern_name.lstrip("/") not in _confirmed_keys:
+                    raw_findings.append(ScanFinding(
+                        rule_id=f"SUSPICIOUS_PDF_OBJECT:{pattern_name}",
+                        stage="magic",
+                        scan_layer="raw",
+                        severity="Informational",
+                        description=f"Raw-byte {pattern_name} not confirmed in any object dictionary",
+                        matched_strings=[pattern_name],
+                    ))
+                    continue
                 raw_findings.append(ScanFinding(
                     rule_id=f"SUSPICIOUS_PDF_OBJECT:{pattern_name}",
                     stage="magic",

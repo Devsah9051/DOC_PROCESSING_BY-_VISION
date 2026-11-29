@@ -41,14 +41,15 @@ def _determine_regions(
     cfg,
 ) -> List[Tuple[list, str]]:
     """Determine OCR regions for a single page based on triggers."""
-    from stages.s2_verify.rules_engine import cheap_rules, font_rules
+    from stages.s2_verify.rules_engine import cheap_rules, font_rules, EMPTY_SHAPE_CONTEXT
 
     pno = page.number
     has_text_layer = len(words) >= MIN_TEXT_LAYER_WORDS
 
     problem_words = []
     for w in words:
-        rflags = cheap_rules(w, page.rect, page) + font_rules(w)
+        # shape coverage is not an OCR trigger: skip get_drawings() here
+        rflags = cheap_rules(w, page.rect, page, shape_ctx=EMPTY_SHAPE_CONTEXT) + font_rules(w)
         if any(
             r.rule_id in ("FONT_ANOMALY", "GARBLED", "INVISIBLE_OPACITY", "INVISIBLE_RENDER_MODE")
             for r in rflags

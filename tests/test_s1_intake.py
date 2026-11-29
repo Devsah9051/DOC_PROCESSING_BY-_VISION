@@ -172,12 +172,17 @@ def _make_pdf_with_javascript() -> bytes:
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), "Hello", fontsize=12)
+    # REAL document-level JavaScript name tree (ADR-039: bytes appended after
+    # %%EOF are not an object, so they are no longer a confirmed action).
+    js = doc.get_new_xref()
+    doc.update_object(js, "<< /S /JavaScript /JS (app.alert(1)) >>")
+    names = doc.get_new_xref()
+    doc.update_object(names, f"<< /JavaScript << /Names [(x) {js} 0 R] >> >>")
+    doc.xref_set_key(doc.pdf_catalog(), "Names", f"{names} 0 R")
     buf = io.BytesIO()
     doc.save(buf, deflate=True)
     doc.close()
-    pdf_bytes = buf.getvalue()
-    # Inject /JavaScript into the raw bytes (active content)
-    return pdf_bytes + b"\n/JavaScript << /SomeJS >>\n"
+    return buf.getvalue()
 
 
 def test_intake_pdf_with_openaction_ready(monkeypatch):
@@ -198,8 +203,10 @@ def test_intake_pdf_with_javascript_blocked():
     """PDF with /JavaScript (active content) → BLOCKED with High severity."""
     ctx = intake(_make_pdf_with_javascript(), "resume.pdf", "u1")
     assert ctx.outcome == "BLOCKED"
-    assert "JavaScript" in ctx.reason
-    assert any(f.rule_id == "SUSPICIOUS_PDF_OBJECT:/JavaScript" for f in ctx.scan_findings)
+    # real action carries both /JavaScript and /JS keys; either confirmed key blocks
+    assert "/JS" in ctx.reason or "JavaScript" in ctx.reason
+    assert any(f.rule_id in ("SUSPICIOUS_PDF_OBJECT:/JavaScript", "SUSPICIOUS_PDF_OBJECT:/JS")
+               and f.severity == "High" for f in ctx.scan_findings)
     assert any(f.severity == "High" for f in ctx.scan_findings)
 
 
