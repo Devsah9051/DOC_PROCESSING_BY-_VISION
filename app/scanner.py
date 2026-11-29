@@ -734,9 +734,11 @@ def structural_parse_check(file_bytes: bytes, file_type: str, doc=None) -> Optio
 # --- Step 4b: Targeted CDR (Medium findings only) ---
 
 def cdr_reconstruct_pdf_targeted(file_bytes: bytes) -> tuple[bytes, str, bool]:
-    """Targeted PDF sanitization: remove Medium-severity objects, preserve text layer.
+    """Targeted PDF sanitization: preserve the text layer.
 
-    Strips: /Metadata, /AcroForm (non-XFA), /Annotations
+    Removes page annotations ONLY (ADR-039 P2-14). It is dormant for PDFs
+    while every PDF Medium rule is Informational (no PDF Medium finding
+    triggers CDR); /Metadata and /AcroForm are not stripped.
     Does NOT touch: /JavaScript, /OpenAction, /Launch, /RichMedia, /EmbeddedFile, /XFA, /AA
     (Those are High severity and should have been blocked already)
 

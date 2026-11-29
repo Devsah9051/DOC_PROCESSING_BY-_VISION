@@ -144,7 +144,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 296 tests (293 passed, 3 skipped).**
+**Total: 383 tests (383 passed; Postgres-marked tests run against a reachable DB in throwaway schemas, else skip).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -719,3 +719,114 @@ Real PaddleOCR never produced boxes in this environment (PaddleOCR 2.10 has no `
 Full-page PaddleOCR 2.x on CPU with oneDNN off takes ~33 s per page on the reference machine, above `ocr_timeout: 30` (ADR-015 thresholds unchanged). With the default timeout the full-page OCR call times out, the page is treated as not-OCRed and words keep the render witness. Raise `ocr_timeout` (or run OCR on faster hardware / PaddleOCR 3.x) for the OCR witness to apply on every upload.
 
 Tests: `tests/test_phase1_remaining.py`. Total 296 tests (293 passed, 3 skipped).
+
+
+---
+
+## Decision ADR-039: False Positives, OCR Speed/Parity, Contradictions, Reliability
+
+**Status:** Implemented (P0, P1-6/7/8, P2-10..14, P3-16..20/22/23); deferred items listed below
+**Scope:** `app/scanner.py`, `stages/s1_intake.py`, `stages/s2_verify/rules_engine.py`, `stages/s2_verify/__init__.py`, `stages/s2_verify/ocr_gate.py`, `stages/s2_verify/ocr_service.py`, `stages/s2_verify/ocr.py`, `stages/s3_govern.py`, `app/seal.py`, `app/verifier.py`, `app/log.py`, `app/jobs.py`, `app/main.py`, `app/db.py`, `app/pipeline.py`
+
+### P0: false positives (direct bug fixes)
+| Item | Fix |
+|---|---|
+| ZIP traversal | `zip_path_traversal_high` matches only ZIP containers (`uint32(0)==PK\x03\x04`, `..` path segment inside a local/central header name). The zipfile entry check remains the authoritative ZIP layer. |
+| PDF action rules | Delimiter-aware patterns (`/AA[\s/<>\[\]()%]`, ...). A raw hit stays **High only when the key is confirmed in a decompressed object dictionary** (`xref_object(x, compressed=False)` for every xref, including object-stream members, plus the trailer). Unconfirmed hits are Informational. Keys present only inside compressed object streams now BLOCK (new coverage). An unparseable PDF fails closed (raw hit kept High). The Stage 1 raw pre-scan uses the same confirmation, so the raw layer is kept as a signal. |
+| VBA / DDEAUTO | Only ZIP/OLE containers. DDE fields are also checked in decompressed DOCX XML. |
+| MIXED_SCRIPT | Basic Latin + Latin-1 + Latin Extended A/B/Additional count as one script. Only letters are considered. Flags Latin mixed with another letter script (homoglyphs). |
+| COVERED_BY_SHAPE | `get_drawings()` / `get_texttrace()` run once per page. Flags only opaque fills (`fill_opacity>=0.95`) painted after the word (seqno) that cover >= 50% of its bbox. It is a finding only when the render witness says the word is not visible; otherwise it is `COVERED_BY_SHAPE_INFO` (Informational, weight 0). |
+
+Corpus (66 PDFs, `scripts/validate/corpus_measure.py`, results not committed), before -> after:
+
+| Metric | Before | After |
+|---|---|---|
+| Stage 1 BLOCKED | 60/66 | 1/66 (CV_AkilalLeticia, real `/S /Launch`) |
+| High YARA findings | 70 | 1 |
+| MIXED_SCRIPT files | 53 | 0 |
+| COVERED_BY_SHAPE files (High/Medium) | 47 | 0 (1 Informational) |
+| Stage 2 seconds / page (no OCR) | 2.25 | 0.80 |
+| `get_drawings()` calls / page | 369 | 0.85 |
+
+### P1: OCR
+- **Real timeout:** `OCRService` owns one long-lived single-worker executor. On timeout the call returns immediately and the page is OCR-failed; the inference finishes in the background and its result is dropped. The model loads outside the budget.
+- **`ocr_audit_min_one_page`** (default `true`, the previous behaviour). Set to `false`, ~`audit_rate` of *documents* get one audited page (deterministic by sha256).
+- **Async parity:** async Stage 2 calls the same `OCRService.batch_ocr_page` (timeout + circuit breaker) through `ocr_page_boxes`. Regions are decided on the loop thread.
+- **Environment:** `/health` reports the PaddleOCR / Paddle pair (`supported_pair`, `onednn_workaround`).
+- **Deferred:** aligning the environment, i.e. installing a supported paddleocr/paddlepaddle pair. It needs explicit user approval before any package install or downgrade.
+
+### P2: contradictions resolved
+- **ADR-027 correction:** the OCR timeout did not bound latency before this ADR (the `with ThreadPoolExecutor` block waited for the worker). It now returns on time.
+- **ADR-028 correction:** async OCR used `ocr_region` per region, without timeout or circuit breaker. It now uses the same OCR service as sync. **Deferred:** the `ProcessPoolExecutor` created in `app/main.py` is still unused (`_cpu_page_work` is not wired). A benchmark decides whether to wire or remove it.
+- **ADR-029 correction:** the near-duplicate service received `""` instead of the clean artifact hash. It now receives `clean_artifact_sha256`. A near-dup lifts CLEAN -> REVIEW.
+- **ADR-032 correction:** Stage 3 scored with separate severity weights. `unified_scoring` (default `false`) makes Stage 3 use the Stage 2 RULES registry (one weight per rule family), so both stages report the same total. Thresholds are unchanged, and Stage 3 still never downgrades a Stage 2 QUARANTINE.
+- **Seal key id:** see ADR-040 step 1.
+- **CDR docstring:** targeted PDF CDR removes annotations only. It is dormant for PDFs while every PDF Medium rule is Informational.
+- **Deferred:** real per-stage SSE progress (an engine progress callback). Today the SSE events still use the job's total elapsed time.
+
+### P3: reliability
+- **Uploads:** streamed in 1 MiB chunks. A 413 is returned above `max_bytes` before the body is buffered.
+- **Jobs:**
+  - Background tasks are kept as strong references (set + done-callback).
+  - Finished jobs are evicted after `job_ttl_seconds` (default 3600).
+  - Results are persisted in the **new** table `job_results` (`scripts/migrations/002_job_results.sql`), so `/jobs/{id}/result` survives restarts.
+- **Non-blocking endpoints:** `/health` and `/audit/log` run their DB calls via `asyncio.to_thread`.
+- **Log batching:**
+  - `append_log_many` plus a per-upload `LogBatch` writes one transaction per upload under the same advisory lock. `prev_hash` chaining and order are preserved, and `verify_chain` is unchanged.
+  - If the flush fails, the upload fails closed (FAILED output).
+- **Cache:** cache hits are audited (`GATE_DECISION` / `CACHE_HIT` with the cached tier). The cache is read once per upload: Stage 1 reads it and the pre-gate reuses the result.
+- **Dead code:** `_fail_closed` removed.
+- **Postgres tests:** the `postgres` marker runs these tests in a throwaway schema and skips them when the DB is unreachable. They cover the cache with `parser_build_id`, `scan_result_insert_full`, `audit_insert`, every `LOG_ENTRY_KINDS` value, `append_log_many` + `verify_chain`, and `job_results`.
+- **Deferred:** column gutter detection (`column_gutter_detection`). Phase 0 already fixed two-column reading order.
+
+### Incident (2026-11-29)
+`tests/test_log_chain.py` ran `TRUNCATE TABLE append_only_log` in the database that `DATABASE_URL` points at. Previously it was skipped. Once the `.env` loader exported `DATABASE_URL` during a test run, it executed against the local dev database (`localhost:5433/egca`) and emptied its audit log. The fixture now runs in a throwaway schema and never touches real tables, and no test truncates a real table any more. The dev log cannot be restored from this repository; restore it from a database backup if one exists.
+
+---
+
+## Decision ADR-040: Phase 2.1: Typed-Entry Attestation, Sealed as_of / Key Id, Offline Verification
+
+**Status:** Implemented
+**Scope:** `stages/s4_structure.py`, `stages/s5_normalise.py`, `app/schemas.py`, `app/seal.py`, `app/verifier.py`, `app/pipeline.py`, `app/hash.py`, `frontend/src/components/ContentTree.tsx`, `frontend/src/types/index.ts`
+
+The Phase 2 typed extraction (field provenance, completeness, spans, confidence) did **not** exist in the working tree when Phase 2.1 started. The items below were therefore implemented, not corrected. Layering was already correct: `record_root` held Stage 4 data only.
+
+### Step 1: prerequisites
+- **`Phase1Output.as_of`** is the ISO date used for R8, "Present" and entry durations. It is passed explicitly to `extract_structure(as_of=...)`, is never derived from `date.today()`, and is sealed in `report_hash`.
+- **Key id:**
+  - `seal_key_id` is the first 16 hex of sha256(raw public key). It is included in `report_hash` and in the signed payload `{stage5_root, file_state_hash, versions, key_id}`.
+  - `SEAL_PUBLIC_KEY` (base64) verifies independently of the private key.
+  - Rows from before 1.2.0 were signed without a key id and verify without it.
+
+### Step 2: layering, verifier, vocabulary
+- **Layering:** taxonomy / Stage 5 data feeds `report_hash` only, never `record_root` (tested).
+- **Verifier levels:**
+  - **L1** recomputes `report_hash` and verifies the Ed25519 signature and key id. It cannot recompute `record_root`, because the output has no lines; `record_root` is attested through `report_hash`.
+  - **L2** re-runs Stages 4–5 **offline from a stored output**: clean words are `output.tokens`, `clean_text` is the tokens in reading order, `as_of` is `output.as_of`, and M1–M5 flags are rebuilt from stored evidence. It adds a provenance check: entry `word_ids` exist in the tokens, span bboxes equal the rounded token unions on that page, and pages match.
+  - **L3** is unchanged (Stage 2 re-read, `clean_artifact_sha256`).
+- **`taxonomy_version`:** independent of `rules_version`. It is the `version:` key of `config/taxonomy.yaml`, else sha256(file)[:12]. It is sealed and part of `parser_build_id` (the cache key).
+- **Roles:** there is no role taxonomy (option b). Roles are emitted raw in `normalised_roles` with status `UNMAPPED`, and the Stage 4 value is never rewritten.
+- **Vocabulary** (resume track only; job-description content trees are unchanged):
+  - **`field_provenance`** per field. `STATED` means copied verbatim as a contiguous exact match on one line. `DERIVED` means computed or paired: duration, a date bound from another line, or a role split heuristically from a line it shares.
+  - **Entry `provenance`** is `DERIVED` if any key field is `DERIVED`. `PRESENT` / `UNMAPPED` stay reserved for Stage 5 taxonomy mapping.
+  - **`completeness`** is `COMPLETE` or `PARTIAL`. Required fields: experience (org, role, start), projects (name), education (institution, degree), certifications (name).
+  - **`spans`** is `[{page, bbox}]`, one rounded bbox per page; a union never crosses pages. `page` is the first page.
+  - **`word_ids`** cover entries, personal fields, links and skill items. They are exact words only, always inside the item's own section.
+  - **`duration_months`** and `duration` are derived from start..end, or start..`as_of` when the entry is ongoing.
+- **Confidence model v1**, sealed as `confidence_model: "v1"`:
+  `confidence = round(clamp(0.5*required_ratio + 0.3*stated_ratio + 0.2*traced_ratio, 0, 1), 2)`
+  - `required_ratio` = required fields present / required.
+  - `stated_ratio` = `STATED` fields / provenance-bearing fields, excluding duration.
+  - `traced_ratio` = text fields with ≥ 1 word id / text fields.
+  - It is a deterministic heuristic score in [0,1], **not a probability**.
+
+### Step 3: versioning, UI, scope
+- **`pipeline_version` 1.2.0.** New report-hash keys apply only to 1.2.0+ rows; 1.0.0 and 1.1.0 rows verify with their own recipes.
+- **Sealing fix:** Stage 4 `DateInterval` / `ManipulationFlag` dataclasses used to be hashed by `repr`, so stored rows with date intervals could not re-verify from JSON. 1.2.0 hashes them as canonical dicts, and older rows are recomputed through the dataclass `repr`.
+- **UI:** the Content Tree tab shows STATED/DERIVED badges, completeness and confidence. Clicking an entry or chip highlights its source (page + bbox).
+- **Scope:** typed entries apply to the `resume` track only.
+
+### Step 4
+ADR-039 completed as listed above.
+
+Tests: 383 passed (including Postgres-marked tests against a live DB in throwaway schemas).

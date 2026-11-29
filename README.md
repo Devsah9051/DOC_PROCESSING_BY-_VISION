@@ -198,7 +198,7 @@ npm run build      # production build (dist/)
 | `ocr_second_look_max_regions` | 20 | Max second-look crops per document (ADR-038) |
 
 ## Test Count
-**296 tests** (293 passed, 3 skipped).
+**383 tests** (383 passed, 0 skipped with a reachable DB).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest
