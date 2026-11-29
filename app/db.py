@@ -7,11 +7,35 @@ from psycopg_pool import ConnectionPool
 
 from app.config import config
 
+from pathlib import Path
+
 _pool: Optional[ConnectionPool] = None
+
+
+def _load_env_file():
+    """Load key-value pairs from .env file into os.environ if not already present."""
+    root_env = Path(__file__).resolve().parent.parent / ".env"
+    if root_env.exists():
+        try:
+            for line in root_env.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    key, val = line.split("=", 1)
+                    key = key.strip()
+                    val = val.strip().strip("'\"")
+                    if key and key not in os.environ:
+                        os.environ[key] = val
+        except Exception:
+            pass
 
 
 def database_url() -> str:
     url = os.environ.get("DATABASE_URL")
+    if not url:
+        _load_env_file()
+        url = os.environ.get("DATABASE_URL")
     if not url:
         raise RuntimeError("DATABASE_URL is not set")
     return url
@@ -19,6 +43,9 @@ def database_url() -> str:
 
 def seal_key() -> str:
     key = os.environ.get("SEAL_KEY")
+    if not key:
+        _load_env_file()
+        key = os.environ.get("SEAL_KEY")
     if not key:
         raise RuntimeError("SEAL_KEY is not set")
     return key

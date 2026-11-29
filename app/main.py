@@ -58,7 +58,8 @@ app.add_middleware(
 async def health():
     deps = {}
     try:
-        with pool().connection() as conn:
+        # Use a short timeout so health checks don't block when DB is unavailable or slow
+        with pool().connection(timeout=1.0) as conn:
             with conn.cursor() as cur:
                 cur.execute("SELECT 1")
                 cur.fetchone()
