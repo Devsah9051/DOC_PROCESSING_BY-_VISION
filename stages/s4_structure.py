@@ -629,7 +629,26 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         rule_flags.extend(seg_rule_flags)
     else:
         # Fallback: original line-based detection from clean_text
+        # Build Line objects for conservation ledger
         lines_text = [ln.strip() for ln in clean_text.splitlines() if ln.strip()]
+        y = 0.0
+        for idx, line_text in enumerate(lines_text):
+            line = Line(
+                text=line_text,
+                bbox=[0.0, round(y, 1), 612.0, round(y + 12.0, 1)],
+                size_max=None,
+                size_median=None,
+                bold_ratio=None,
+                caps_ratio=None,
+                x0=0.0,
+                gap_before=None if idx == 0 else 12.0,
+                page=1,
+                line_class="BODY",
+                word_ids=[],
+            )
+            lines.append(line)
+            y += 12.0
+        
         sections: List[SchemaSection] = []
         current: Optional[SchemaSection] = None
         seen_sections: Set[str] = set()
@@ -691,15 +710,71 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         add_field("github", m.group(0), m.group(0))
 
     # ------------------------------------------------------------------
-    # Date interval extraction
+    # Date interval extraction with start/end pairing
     # ------------------------------------------------------------------
     date_intervals: List[DateInterval] = []
     date_fields: List[Tuple[SchemaField, Optional[date]]] = []
 
-    for m in DATE_RE.finditer(clean_text):
+    # First pass: find all date tokens with their positions
+    date_matches = list(DATE_RE.finditer(clean_text))
+    date_tokens = []
+    for m in date_matches:
         raw = m.group(0)
         parsed = _parse_date_cached(raw)
         wid, bbox = index.find(raw)
+        date_tokens.append({
+            "raw": raw,
+            "parsed": parsed,
+            "start": m.start(),
+            "end": m.end(),
+            "word_id": wid,
+            "bbox": bbox,
+        })
+
+    # Second pass: detect date ranges (start - end patterns)
+    # Look for patterns like "Jan 2020 - Jun 2020" or "Jan 2020 to Jun 2020"
+    range_pattern = re.compile(
+        r"\b(?P<start>[A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*(?P<end>[A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\bpresent\b)",
+        re.IGNORECASE
+    )
+
+    used_tokens = set()
+    for m in range_pattern.finditer(clean_text):
+        start_raw = m.group("start")
+        end_raw = m.group("end")
+        start_parsed = _parse_date_cached(start_raw)
+        end_parsed = _parse_date_cached(end_raw) if end_raw.lower() != "present" else None
+        
+        # Find matching tokens
+        start_wid, start_bbox = index.find(start_raw)
+        end_wid, end_bbox = index.find(end_raw)
+        
+        is_present = end_raw.lower() == "present"
+        end_date = as_of_date if is_present else end_parsed
+        
+        date_intervals.append(DateInterval(
+            start=start_parsed,
+            end=end_date,
+            is_present=is_present,
+            raw_text=f"{start_raw} - {end_raw}",
+            word_ids=[start_wid] if start_wid else [],
+            bbox=start_bbox,
+        ))
+        
+        # Mark tokens as used (by raw text)
+        used_tokens.add(start_raw)
+        used_tokens.add(end_raw)
+
+    # Third pass: create intervals for remaining unpaired dates
+    # Each unpaired date becomes a start date (no end)
+    for dt in date_tokens:
+        if dt["raw"] in used_tokens:
+            continue
+        parsed = dt["parsed"]
+        wid = dt["word_id"]
+        bbox = dt["bbox"]
+        raw = dt["raw"]
+        
         field = SchemaField(
             name="date",
             value=raw,
@@ -708,6 +783,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         )
         fields.append(field)
         date_fields.append((field, parsed))
+        
         date_intervals.append(DateInterval(
             start=parsed,
             end=None,
@@ -717,19 +793,21 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             bbox=bbox,
         ))
 
-    # Handle "Present" as end date → as_of
+    # Handle standalone "Present" as end date for most recent interval
     present_pattern = re.compile(r"\bpresent\b", re.IGNORECASE)
     for m in present_pattern.finditer(clean_text):
         m_start = m.start()
-        preceding_dates = [
+        # Find the most recent date interval before this "Present"
+        preceding_intervals = [
             (di, idx) for idx, di in enumerate(date_intervals)
             if clean_text.find(di.raw_text, 0, m_start) != -1
         ]
-        if preceding_dates and as_of_date:
-            preceding_dates.sort(key=lambda x: clean_text.find(x[0].raw_text, 0, m_start))
-            di, _ = preceding_dates[-1]
-            di.end = as_of_date
-            di.is_present = True
+        if preceding_intervals and as_of_date:
+            preceding_intervals.sort(key=lambda x: clean_text.find(x[0].raw_text, 0, m_start))
+            di, _ = preceding_intervals[-1]
+            if di.end is None:  # Only set if not already set by range
+                di.end = as_of_date
+                di.is_present = True
 
     # R8: Future dates
     today = date.today()
@@ -883,12 +961,28 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             rule_flags.append(RULE_R6)
             break
 
-    # R7: Invalid phone format - scan for phone-like patterns not matching PHONE_RE
+# R7: Invalid phone format - scan for phone-like patterns not matching PHONE_RE
+    # Ignore digit runs that are part of email addresses (preceded by @ or in email context)
+    email_spans = [(m.start(), m.end()) for m in EMAIL_RE.finditer(clean_text)]
+    
+    def _in_email(span_start: int, span_end: int) -> bool:
+        for e_start, e_end in email_spans:
+            if span_start >= e_start and span_end <= e_end:
+                return True
+        return False
+    
     for m in LOOSE_PHONE_RE.finditer(clean_text):
         candidate = m.group(0)
+        # Skip if this match is inside an email address
+        if _in_email(m.start(), m.end()):
+            continue
         if not PHONE_RE.fullmatch(candidate):
-            rule_flags.append(RULE_R7)
-            break
+            # Additional check: only flag if it looks like a phone number (7+ digits)
+            # This avoids flagging short digit runs like "123456" which are likely not phones
+            digits_only = re.sub(r"\D", "", candidate)
+            if len(digits_only) >= 7:
+                rule_flags.append(RULE_R7)
+                break
 
     # R10: Employment gap > 6 months between consecutive date interval starts
     dated_starts = sorted([di.start for di in date_intervals if di.start])

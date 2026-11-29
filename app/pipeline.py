@@ -67,6 +67,10 @@ def _word_records(items) -> list:
             "source": getattr(it, "source", "text_layer"),
             "visible": bool(getattr(it, "visible", True)),
             "flags": list(getattr(it, "flags", [])),
+            "size": getattr(it, "size", None),
+            "bold": getattr(it, "bold", None),
+            "color": getattr(it, "color", None),
+            "font": getattr(it, "font", None),
         })
     return out
 
@@ -443,6 +447,14 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         skills = normalise_tokens(matched + ocr_only, taxonomy)
         record("stage5_normalise", t0)
 
+        # Extract unmapped_rate and invariants from normalised tokens
+        unmapped_rate = None
+        invariants = None
+        if skills:
+            first_skill = skills[0]
+            unmapped_rate = first_skill.get("unmapped_rate")
+            invariants = first_skill.get("_invariants")
+
         output = build_output(
             sections=sections,
             tokens=_word_records(matched + ocr_only),
@@ -455,6 +467,11 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             clean_artifact_sha256=clean_artifact_sha256,
             raw_sha256=sha256,
             sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None,
+            normalised_tokens=skills,
+            taxonomy_version=config.rules_version,
+            negative_pairs_applied=config.negative_pairs,
+            unmapped_rate=unmapped_rate,
+            invariants=invariants,
         )
 
         try:
@@ -628,7 +645,33 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         taxonomy = load_taxonomy()
         skills = normalise_tokens(matched + ocr_only, taxonomy)
         record("stage5_normalise", t0)
-        output = build_output(sections=sections, tokens=_word_records(matched + ocr_only), verdict=verdict, file_state=file_state, versions=versions, timings_ms=timings_ms, prev_hash=sha256, structure_result=structure_result, clean_artifact_sha256=clean_artifact_sha256, raw_sha256=sha256, sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None)
+
+        # Extract unmapped_rate and invariants from normalised tokens
+        unmapped_rate = None
+        invariants = None
+        if skills:
+            first_skill = skills[0]
+            unmapped_rate = first_skill.get("unmapped_rate")
+            invariants = first_skill.get("_invariants")
+
+        output = build_output(
+            sections=sections,
+            tokens=_word_records(matched + ocr_only),
+            verdict=verdict,
+            file_state=file_state,
+            versions=versions,
+            timings_ms=timings_ms,
+            prev_hash=sha256,
+            structure_result=structure_result,
+            clean_artifact_sha256=clean_artifact_sha256,
+            raw_sha256=sha256,
+            sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None,
+            normalised_tokens=skills,
+            taxonomy_version=config.rules_version,
+            negative_pairs_applied=config.negative_pairs,
+            unmapped_rate=unmapped_rate,
+            invariants=invariants,
+        )
         try:
             write_cache(sha256, output)
         except Exception as exc:

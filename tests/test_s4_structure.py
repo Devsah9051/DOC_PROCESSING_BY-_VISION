@@ -240,7 +240,7 @@ def test_header_footer_furniture():
 
 
 def test_layout_flag_off():
-    """With structure_layout_enabled=False, lines should be empty."""
+    """With structure_layout_enabled=False, lines should be populated from clean_text for ledger."""
     import app.config
     original = app.config.config.structure_layout_enabled
     app.config.config.structure_layout_enabled = False
@@ -251,7 +251,10 @@ def test_layout_flag_off():
             _wr_with_style("w2", "Python", [72, 140, 130, 160], size=12.0),
         ]
         result = extract_structure(text, records, track="resume")
-        assert result.lines == []
+        # Lines should be populated from clean_text for conservation ledger
+        assert len(result.lines) == 2
+        assert result.lines[0].text == "Experience"
+        assert result.lines[1].text == "Python developer"
     finally:
         app.config.config.structure_layout_enabled = original
 
@@ -374,11 +377,11 @@ def test_r6_invalid_email_format():
 
 
 def test_r7_invalid_phone_format():
-    """Malformed phone-like pattern should trigger R7."""
-    text = "Contact\n123456\nExperience\nPython dev\n"
+    """Malformed phone-like pattern (7+ digits) should trigger R7."""
+    text = "Contact\n1234567\nExperience\nPython dev\n"
     records = [
         _wr("w1", "Contact", [72, 100, 140, 116]),
-        _wr("w2", "123456", [72, 120, 100, 136]),
+        _wr("w2", "1234567", [72, 120, 100, 136]),
         _wr("w3", "Experience", [72, 160, 170, 176]),
         _wr("w4", "Python", [72, 180, 130, 196]),
         _wr("w5", "dev", [135, 180, 170, 196]),
