@@ -1,0 +1,302 @@
+"""Regression tests for the remaining Phase 1 gaps (ADR-038)."""
+from __future__ import annotations
+
+import asyncio
+
+import numpy as np
+import pytest
+
+from app.schemas import WordRecord
+
+
+# ---------------------------------------------------------------------------
+# P0-1: PaddleOCR 2.x / 3.x compatibility
+# ---------------------------------------------------------------------------
+BOX = [[10, 20], [110, 20], [110, 40], [10, 40]]
+BOX2 = [[10, 60], [90, 60], [90, 80], [10, 80]]
+
+
+class _Res3x:
+    def __init__(self):
+        self.boxes = np.array([BOX, BOX2], dtype=float)
+        self.texts = ["Jane Doe", "Engineer"]
+        self.scores = [0.98, 0.91]
+
+
+class _Res3xDict(dict):
+    pass
+
+
+def _expected():
+    return [([10.0, 20.0, 110.0, 40.0], "Jane Doe", 0.98), ([10.0, 60.0, 90.0, 80.0], "Engineer", 0.91)]
+
+
+def test_parse_2x_and_3x_shapes_identical():
+    from stages.s2_verify.ocr import parse_ocr_output
+    res_2x = [[[BOX, ("Jane Doe", 0.98)], [BOX2, ("Engineer", 0.91)]]]
+    res_3x_attr = [_Res3x()]
+    res_3x_dict = [_Res3xDict(rec_texts=["Jane Doe", "Engineer"], rec_scores=[0.98, 0.91],
+                              rec_polys=[np.array(BOX), np.array(BOX2)])]
+    assert parse_ocr_output(res_2x) == _expected()
+    assert parse_ocr_output(res_3x_attr) == _expected()
+    assert parse_ocr_output(res_3x_dict) == _expected()
+    assert parse_ocr_output([None]) == []  # 2.x: image with no text
+    assert parse_ocr_output(None) == []
+
+
+def test_invoke_prefers_ocr_then_predict():
+    from stages.s2_verify.ocr import invoke_ocr
+
+    class V2:
+        def ocr(self, img):
+            return "ocr"
+
+    class V3:
+        def predict(self, img):
+            return "predict"
+    assert invoke_ocr(V2(), None) == "ocr"
+    assert invoke_ocr(V3(), None) == "predict"
+
+
+def test_constructor_falls_back_without_show_log(monkeypatch):
+    import sys
+    import types
+    import stages.s2_verify.ocr as ocr_mod
+    calls = []
+
+    class FakePaddleOCR:
+        def __init__(self, **kw):
+            calls.append(kw)
+            if "show_log" in kw:
+                raise TypeError("unexpected keyword show_log")
+
+    monkeypatch.setitem(sys.modules, "paddleocr", types.SimpleNamespace(PaddleOCR=FakePaddleOCR, __version__="3.0.0"))
+    monkeypatch.setattr(ocr_mod, "_needs_onednn_off", lambda: False)
+    ocr_mod.new_paddle_ocr()
+    assert calls == [{"lang": "en", "show_log": False}, {"lang": "en"}]
+
+
+def test_ocr_service_and_ocr_region_use_parser(monkeypatch):
+    from stages.s2_verify import ocr as ocr_mod
+    from stages.s2_verify.ocr_service import OCRService
+
+    class V2:
+        def ocr(self, img):
+            return [[[BOX, ("Jane Doe", 0.98)]]]
+    monkeypatch.setattr(ocr_mod, "_ocr_singleton", V2())
+    monkeypatch.setattr(OCRService, "_model", V2())
+    img = np.full((200, 300, 3), 255, np.uint8)
+    boxes = OCRService().batch_ocr_page(img, [([0, 0, 50, 50], "x")], 0)
+    assert [b.text for b in boxes] == ["Jane Doe"]
+    assert [b.text for b in ocr_mod.ocr_region(img, [0, 0, 100, 100], 0)] == ["Jane Doe"]
+
+
+# ---------------------------------------------------------------------------
+# P0-2 / P0-3: same-page line-vs-word matching; OCR coverage
+# ---------------------------------------------------------------------------
+import pymupdf  # noqa: E402
+
+from tests.conftest import pdf_bytes  # noqa: E402
+
+PAGE_TEXTS = [
+    [("Jane Doe Senior Engineer", (72, 72, 400, 90)), ("Experience at Acme Corp", (72, 110, 400, 126))],
+    [("Skills Python Docker SQL", (72, 72, 400, 90)), ("Education Rennes University", (72, 110, 400, 126))],
+    [("Projects Search Engine", (72, 72, 400, 90)), ("Awards Hackathon Winner", (72, 110, 400, 126))],
+]
+
+
+def _multi_page_pdf(n):
+    return pdf_bytes([{"texts": [{"text": t, "bbox": b, "size": 11} for t, b in PAGE_TEXTS[i]]} for i in range(n)])
+
+
+def _line_ocr_from(doc, pages_ocred, calls):
+    """Fake OCR returning LINE-level boxes read from the PDF's own text lines."""
+    from stages.s2_verify.ocr import OcrBox
+
+    def fake(self, image_rgb, regions, page):
+        calls.append(page)
+        if page not in pages_ocred:
+            return []
+        out = []
+        for block in doc[page].get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                text = " ".join(s["text"] for s in line["spans"]).strip()
+                if text:
+                    out.append(OcrBox(page=page, bbox=[round(v, 2) for v in line["bbox"]], text=text, confidence=0.99))
+        return out
+    return fake
+
+
+def _patch_ocr(monkeypatch, doc, pages, calls):
+    """Patch both OCR entry points: batch (sync gate) and per-region (async)."""
+    import stages.s2_verify.ocr as ocr_mod
+    from stages.s2_verify.ocr_service import OCRService
+    fake = _line_ocr_from(doc, pages, calls)
+    monkeypatch.setattr(OCRService, "batch_ocr_page", fake)
+    monkeypatch.setattr(ocr_mod, "ocr_region", lambda img, region, page: fake(None, img, [(region, "r")], page))
+
+
+@pytest.mark.parametrize("runner", ["sync", "async"])
+def test_line_level_ocr_two_pages_clean(runner, monkeypatch):
+    import stages.s2_verify as s2
+    from stages.s2_verify.ocr_service import OCRService
+    data = _multi_page_pdf(2)
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    calls = []
+    _patch_ocr(monkeypatch, doc, {0, 1}, calls)
+    monkeypatch.setattr(s2, "_audit_sample", lambda sha, n: set(range(n)))
+    import stages.s2_verify.ocr_gate as gate
+    monkeypatch.setattr(gate, "_audit_sample", lambda sha, n: set(range(n)))
+    if runner == "sync":
+        res = s2.verify_pages(doc, "sha-2p", s2.config)
+    else:
+        res = asyncio.run(s2.verify_pages_async(doc, "sha-2p", s2.config))
+    _pr, _flags, matched, ocr_only, clean_text, verdict, *_ = res
+    assert sorted(set(calls)) == [0, 1]
+    assert verdict.status == "CLEAN", verdict.reasons
+    assert matched and all(w.classification == "CORROBORATED" for w in matched)
+    assert ocr_only == []  # every OCR token covered by a text-layer word
+    for t, _ in PAGE_TEXTS[0] + PAGE_TEXTS[1]:
+        assert t in clean_text
+
+
+def test_no_cross_page_corroboration():
+    from stages.s2_verify.verdict_engine import classify_text_layer
+    from stages.s2_verify.ocr import OcrBox
+    words = [{"word_id": "w1", "page": 1, "bbox": [72, 72, 120, 90], "text": "Python", "visible": True, "flags": []}]
+    ocr = [OcrBox(page=0, bbox=[70, 70, 400, 92], text="Python Docker", confidence=0.99)]
+    matched, unmatched = classify_text_layer(words, ocr, ocr_available_pages={0, 1})
+    assert matched[0].classification == "TEXT_SOURCE"   # page-0 box never corroborates page 1
+    assert unmatched == ocr
+
+
+def test_line_partly_matched_leaves_remaining_tokens_ocr_only():
+    from stages.s2_verify.verdict_engine import classify_text_layer
+    from stages.s2_verify.ocr import OcrBox
+    words = [{"word_id": "w1", "page": 0, "bbox": [72, 72, 110, 90], "text": "Python", "visible": True, "flags": []}]
+    ocr = [OcrBox(page=0, bbox=[70, 70, 300, 92], text="Python Kubernetes", confidence=0.9)]
+    matched, unmatched = classify_text_layer(words, ocr, ocr_available_pages={0})
+    assert matched[0].classification == "CORROBORATED"
+    assert [u.text for u in unmatched] == ["Kubernetes"]
+
+
+def test_word_inside_line_with_different_text_is_mismatch():
+    from stages.s2_verify.verdict_engine import classify_text_layer
+    from stages.s2_verify.ocr import OcrBox
+    words = [{"word_id": "w1", "page": 0, "bbox": [72, 72, 110, 90], "text": "Kubernetes", "visible": True, "flags": []}]
+    ocr = [OcrBox(page=0, bbox=[70, 70, 300, 92], text="Python Docker", confidence=0.9)]
+    matched, _ = classify_text_layer(words, ocr, ocr_available_pages={0})
+    assert matched[0].classification == "UNCORROBORATED_TEXT_MISMATCH"
+
+
+@pytest.mark.parametrize("runner", ["sync", "async"])
+def test_only_audit_page_ocred_others_not_text_source(runner, monkeypatch):
+    import stages.s2_verify as s2
+    import stages.s2_verify.ocr_gate as gate
+    from stages.s2_verify.ocr_service import OCRService
+    data = _multi_page_pdf(3)
+    doc = pymupdf.open(stream=data, filetype="pdf")
+    calls = []
+    _patch_ocr(monkeypatch, doc, {1}, calls)
+    monkeypatch.setattr(s2, "_audit_sample", lambda sha, n: {1})
+    monkeypatch.setattr(gate, "_audit_sample", lambda sha, n: {1})
+    if runner == "sync":
+        res = s2.verify_pages(doc, "sha-3p", s2.config)
+    else:
+        res = asyncio.run(s2.verify_pages_async(doc, "sha-3p", s2.config))
+    _pr, _flags, matched, _ocr_only, _ct, verdict, *_ = res
+    assert set(calls) == {1}
+    assert verdict.status == "CLEAN", verdict.reasons
+    assert not any(w.classification == "TEXT_SOURCE" for w in matched)
+    assert all(w.classification == "CORROBORATED" for w in matched if w.page == 1)
+
+
+def test_region_only_ocr_words_outside_region_are_trusted():
+    from stages.s2_verify.verdict_engine import classify_text_layer
+    words = [
+        {"word_id": "in", "page": 0, "bbox": [72, 72, 110, 90], "text": "Inside", "visible": True, "flags": []},
+        {"word_id": "out", "page": 0, "bbox": [72, 300, 110, 318], "text": "Outside", "visible": True, "flags": []},
+    ]
+    matched, _ = classify_text_layer(words, [], ocr_available_pages={0}, ocr_regions={0: [[60, 60, 200, 100]]})
+    cls = {w.word_id: w.classification for w in matched}
+    assert cls == {"in": "TEXT_SOURCE", "out": "CORROBORATED"}
+
+
+# Real-OCR patterns seen on the CV corpus (line-level PaddleOCR output)
+def _cls(words, lines, **kw):
+    from stages.s2_verify.verdict_engine import classify_text_layer
+    from stages.s2_verify.ocr import OcrBox
+    ocr = [OcrBox(page=0, bbox=b, text=t, confidence=0.9) for t, b in lines]
+    ws = [{"word_id": f"w{i}", "page": 0, "bbox": b, "text": t, "visible": True, "flags": [], "font": f}
+          for i, (t, b, f) in enumerate(words)]
+    matched, unmatched = classify_text_layer(ws, ocr, ocr_available_pages={0}, **kw)
+    return [m.classification for m in matched], [u.text for u in unmatched]
+
+
+def test_latex_accents_curly_quotes_and_confusables_corroborate():
+    line = ("Aout 2023 : Stage d'observation a l'Universite AI CI/CD", [50, 100, 560, 114])
+    words = [("Aoˆut", [52, 101, 80, 113], "CMR10"), ("d’observation", [170, 101, 240, 113], "CMR10"),
+             ("`a", [245, 101, 252, 113], "CMR10"), ("Al", [400, 101, 412, 113], "CMR10")]
+    cls, _ = _cls(words, [(line[0].replace(" AI ", " Al "), line[1])])
+    assert cls == ["CORROBORATED"] * 4
+
+
+def test_icon_font_and_bullets_are_icon_glyphs_not_findings():
+    cls, left = _cls([("½", [66, 104, 72, 114], "FontAwesome"), ("—", [37, 200, 48, 210], "CMR10"),
+                      ("Toulouse", [80, 104, 130, 114], "CMR10")],
+                     [("Toulouse", [78, 103, 132, 115])])
+    assert cls == ["ICON_GLYPH", "ICON_GLYPH", "CORROBORATED"]
+    assert left == []
+
+
+def test_glued_ocr_token_covers_several_words():
+    cls, left = _cls([("Linkedin", [142, 89, 174, 97], "Lato"), ("Youtube", [189, 89, 221, 97], "Lato")],
+                     [("inLinkedinYoutube", [134, 87, 228, 98])])
+    assert cls == ["CORROBORATED", "CORROBORATED"]
+
+
+def test_letter_spaced_heading_corroborated_and_consumed():
+    letters = "DIPLOMES"
+    words = [(c, [60 + 14 * i, 300, 68 + 14 * i, 312], "Lato-Bold") for i, c in enumerate(letters)]
+    cls, left = _cls(words, [("DIPLOMES", [58, 299, 172, 313])])
+    assert cls == ["CORROBORATED"] * len(letters)
+    assert left == []
+
+
+def test_french_elision_matches():
+    cls, _ = _cls([("l’", [221, 144, 228, 154], "SSP"), ("Universite", [229, 144, 280, 154], "SSP")],
+                  [("a I'Universite de Rennes", [200, 142, 330, 155])])
+    assert cls == ["CORROBORATED", "CORROBORATED"]
+
+
+def test_short_word_prefers_exact_token_over_containment():
+    cls, left = _cls([("developper", [100, 50, 160, 60], "F"), ("de", [165, 50, 177, 60], "F")],
+                     [("developper de", [98, 49, 180, 61])])
+    assert cls == ["CORROBORATED", "CORROBORATED"]
+    assert left == []
+
+
+def test_second_look_recovers_missed_line(monkeypatch):
+    import stages.s2_verify as s2
+    import stages.s2_verify.ocr as ocr_mod
+    from stages.s2_verify.ocr import OcrBox
+    words = [{"word_id": "w0", "page": 0, "bbox": [48, 738, 81, 750], "text": "PhD,", "visible": True, "flags": []},
+             {"word_id": "w1", "page": 0, "bbox": [81, 738, 115, 750], "text": "Artificial", "visible": True, "flags": []}]
+    crops = []
+
+    def fake_region(img, region, page):
+        crops.append(region)
+        return [OcrBox(page=page, bbox=[47, 737, 120, 750], text="PhD, Artificial", confidence=0.9)]
+    monkeypatch.setattr(ocr_mod, "ocr_region", fake_region)
+    texts = []
+    m, _ = s2.classify_with_second_look(words, [], {0: np.zeros((10, 10, 3), np.uint8)}, {0}, {}, s2.config, texts)
+    assert [w.classification for w in m] == ["CORROBORATED", "CORROBORATED"]
+    assert len(crops) == 1 and texts == ["PhD, Artificial"]  # injection scan sees second-look text
+    monkeypatch.setattr(s2.config, "ocr_second_look_enabled", False)
+    m, _ = s2.classify_with_second_look(words, [], {0: np.zeros((10, 10, 3), np.uint8)}, {0}, {}, s2.config, [])
+    assert [w.classification for w in m] == ["TEXT_SOURCE", "TEXT_SOURCE"]
+
+
+def test_real_mismatch_still_detected_under_folding():
+    cls, _ = _cls([("Kubernetes", [100, 50, 160, 60], "F")], [("Terraform", [98, 49, 165, 61])])
+    assert cls == ["UNCORROBORATED_TEXT_MISMATCH"]

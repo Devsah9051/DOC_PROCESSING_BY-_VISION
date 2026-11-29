@@ -7,7 +7,7 @@ import numpy as np
 
 from app.config import config
 from app.circuit_breaker import CircuitBreaker, get_ocr_breaker
-from stages.s2_verify.ocr import OcrBox, _scale, _parse_ocr_result, OcrUnavailable
+from stages.s2_verify.ocr import OcrBox, _scale, OcrUnavailable, parse_ocr_output, new_paddle_ocr, invoke_ocr
 
 
 class OCRService:
@@ -39,10 +39,7 @@ class OCRService:
             return OCRService._model
         with OCRService._model_lock:
             if OCRService._model is None:
-                from paddleocr import PaddleOCR
-                OCRService._model = PaddleOCR(
-                    use_doc_ocr=False, use_doc_v2=False, lang="en", show_log=False
-                )
+                OCRService._model = new_paddle_ocr()
                 OCRService._ready = True
         return OCRService._model
 
@@ -74,7 +71,7 @@ class OCRService:
 
         def _run_ocr():
             model = self._get_model()
-            return model.predict(image_rgb)
+            return invoke_ocr(model, image_rgb)
 
         try:
             # Run OCR with timeout
@@ -90,10 +87,7 @@ class OCRService:
             self._record_failure()
             raise OcrUnavailable(f"OCR inference failed: {e}")
 
-        raw_boxes: List[tuple] = []
-        if res:
-            for r in res:
-                raw_boxes.extend(_parse_ocr_result(r))
+        raw_boxes: List[tuple] = parse_ocr_output(res)
 
         if not raw_boxes:
             self._record_success()

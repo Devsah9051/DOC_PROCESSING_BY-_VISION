@@ -82,6 +82,13 @@ def _determine_regions(
     return regions
 
 
+def region_scope(regions: List[Tuple[list, str]]):
+    """None when OCR covers the full page, else the list of OCRed region bboxes."""
+    if not regions or any(str(reason).startswith("full_page") for _, reason in regions):
+        return None
+    return [list(bbox) for bbox, _ in regions]
+
+
 def run_ocr_gate(
     doc: pymupdf.Document,
     page_images: dict,
@@ -90,8 +97,13 @@ def run_ocr_gate(
     audit_sample: Set[int],
     cfg,
     all_injection_texts: List[str],
+    regions_out: dict | None = None,
 ) -> Tuple[List[OcrBox], dict, Set[int]]:
-    """3.7 OCR gate: determine regions, run batch OCR, return (ocr_boxes, page_ocr_used, ocr_failed_pages)."""
+    """3.7 OCR gate: determine regions, run batch OCR, return (ocr_boxes, page_ocr_used, ocr_failed_pages).
+
+    regions_out (optional): filled with {page: [region_bbox, ...]} for pages
+    OCRed only for specific regions (not a full-page trigger).
+    """
     from stages.s2_verify.ocr_service import get_ocr_service
 
     ocr_service = get_ocr_service()
@@ -106,6 +118,10 @@ def run_ocr_gate(
         erased, needs_ocr = page_images[pno][1], page_images[pno][2]
 
         regions = _determine_regions(page, words, orig, erased, needs_ocr, audit_sample, cfg)
+        if regions_out is not None:
+            scope = region_scope(regions)
+            if scope is not None:
+                regions_out[pno] = scope
 
         page_had_ocr = False
         circuit_open = not ocr_service._check_circuit()

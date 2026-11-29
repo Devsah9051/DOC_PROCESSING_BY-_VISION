@@ -83,6 +83,10 @@ class Config:
     ocr_circuit_failure_threshold: int = 3
     ocr_circuit_open_seconds: int = 30
     ocr_batch_enabled: bool = True
+    # ADR-038: re-OCR tight crops of lines the full-page OCR missed (adds OCR
+    # evidence only; a word still needs an OCR match to be corroborated)
+    ocr_second_look_enabled: bool = True
+    ocr_second_look_max_regions: int = 20
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Config":
@@ -155,6 +159,8 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
             ocr_circuit_failure_threshold=int(data.get("ocr_circuit_failure_threshold", 3)),
             ocr_circuit_open_seconds=int(data.get("ocr_circuit_open_seconds", 30)),
             ocr_batch_enabled=bool(data.get("ocr_batch_enabled", True)),
+            ocr_second_look_enabled=bool(data.get("ocr_second_look_enabled", True)),
+            ocr_second_look_max_regions=int(data.get("ocr_second_look_max_regions", 20)),
         )
 
     def weight(self, rule_id: str) -> float:

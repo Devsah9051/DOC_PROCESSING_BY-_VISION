@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -59,84 +61,279 @@ class MatchedWord:
     font: Optional[str] = None
 
 
+_QUOTES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'", "\u201c": '"', "\u201d": '"', "\u00ab": '"', "\u00bb": '"'})
+_ICON_FONT_RE = re.compile(r"awesome|icon|symbol|dingbat|wingding|fontello|glyph|material|zapf", re.I)
+
+
+def _fold(t: str) -> str:
+    """Comparison-only normalisation (never changes clean_text): NFKD accent
+    folding, drop combining marks and spacing diacritics (LaTeX-style
+    "`a", "Aoˆut", "D´ec."), straighten quotes, lower-case, strip punctuation."""
+    t = (t or "").translate(_QUOTES)
+    # spacing diacritics (` ´ ¨ ¯ ¸ and the U+02B0-U+02FF modifier block) are
+    # dropped BEFORE NFKD, which would otherwise turn them into space + mark
+    t = "".join(c for c in t if not (c in "`´¨¯¸" or 0x02B0 <= ord(c) <= 0x02FF))
+    t = unicodedata.normalize("NFKD", t)
+    t = "".join(c for c in t if unicodedata.category(c) not in ("Mn", "Sk"))
+    return t.strip().strip(".,;:!?()[]{}<>\"'|•●◦·-–—").lower()
+
+
+# Classic OCR confusables, folded for COMPARISON only: I/l/1/| and O/0.
+_CONFUSABLE = str.maketrans({"l": "i", "1": "i", "|": "i", "!": "i", "0": "o"})
+
+
+def _cmp(t: str) -> str:
+    return _fold(t).translate(_CONFUSABLE)
+
+
+def _norm_tok(t: str) -> str:
+    return _cmp(t)
+
+
+def _is_icon_glyph(w: dict, folded: str) -> bool:
+    """Icon-font glyphs (FontAwesome & co.) OCR cannot read as text."""
+    raw = str(w.get("text") or "").strip()
+    return bool(_ICON_FONT_RE.search(str(w.get("font") or ""))) and (len(raw) <= 2 or len(folded) <= 2)
+
+
+def _line_tokens(ob: OcrBox) -> List[Tuple[str, Tuple[float, float, float, float]]]:
+    """Split an OCR LINE box into tokens with bboxes estimated proportionally
+    to character offsets (OCR engines return line-level boxes)."""
+    text = ob.text or ""
+    x0, y0, x1, y1 = ob.bbox
+    n = max(len(text), 1)
+    width = max(x1 - x0, 0.0)
+    out = []
+    pos = 0
+    for tok in text.split():
+        i = text.find(tok, pos)
+        if i < 0:
+            i = pos
+        j = i + len(tok)
+        pos = j
+        out.append((tok, (round(x0 + width * i / n, 2), y0, round(x0 + width * j / n, 2), y1)))
+    return out
+
+
+def _centre_in(bbox, box, margin: float) -> bool:
+    cx = (bbox[0] + bbox[2]) / 2.0
+    cy = (bbox[1] + bbox[3]) / 2.0
+    return (box[0] - margin) <= cx <= (box[2] + margin) and (box[1] - margin) <= cy <= (box[3] + margin)
+
+
+def _char_at_position(ch: str, bbox, lines: List[OcrBox], margin: float, window: int = 2):
+    """Single-character word: the OCR line containing its centre has the same
+    (folded) character at the proportional position (+/- window chars).
+    Returns the matching line's position in `lines`, or None."""
+    cx = (bbox[0] + bbox[2]) / 2.0
+    for li, ob in enumerate(lines):
+        if not _centre_in(bbox, ob.bbox, margin):
+            continue
+        text = ob.text
+        width = ob.bbox[2] - ob.bbox[0]
+        if width <= 0 or not text:
+            continue
+        idx = int((cx - ob.bbox[0]) / width * len(text))
+        seg = text[max(0, idx - window): idx + window + 1]
+        if ch in "".join(_cmp(c) for c in seg):
+            return li
+    return None
+
+
 def classify_text_layer(
     text_words: List[dict],
     ocr_boxes: List[OcrBox],
     ocr_available_pages: set | None = None,
     iou_threshold: float | None = None,
     fuzzy_threshold: int | None = None,
+    ocr_regions: dict | None = None,
 ) -> tuple[List[MatchedWord], List[OcrBox]]:
-    """3.8 Match text-layer words to OCR boxes by IoU + fuzzy.
-    Returns (matched text-layer words, unmatched OCR boxes => OCR_ONLY).
-    If ocr_available_pages is given, words on pages where OCR was unavailable
-    are trusted (VERIFIED) instead of flagged TEXT_ONLY."""
+    """3.8 Match text-layer words to OCR boxes.
+
+    1. Same page only (an OCR box never corroborates a word on another page).
+    2. IoU path first (word-level OCR boxes): IoU >= iou_threshold, then
+       fuzzy ratio decides CORROBORATED vs MISMATCH.
+    3. Line path (line-level OCR boxes): the word's bbox centre lies inside an
+       OCR line (+ ocr_margin) and its text fuzzy-matches a token of that line
+       (partial_ratio >= fuzzy_threshold) -> CORROBORATED; inside a line but no
+       token matches -> MISMATCH.
+    An OCR line is consumed only for the tokens its words cover; unmatched
+    lines, and unmatched tokens of partly-matched lines, stay OCR_ONLY.
+
+    ocr_available_pages: words on pages where OCR did not run are trusted.
+    ocr_regions: optional {page: [region_bbox, ...]} for region-only OCR; on
+    such pages only words inside an OCRed region can become TEXT_SOURCE /
+    MISMATCH, words outside are trusted (render witness) as before.
+    """
     if iou_threshold is None:
         iou_threshold = config.iou_threshold
     if fuzzy_threshold is None:
         fuzzy_threshold = config.fuzzy_threshold
+    margin = float(getattr(config, "ocr_margin", 4) or 0)
+
+    by_page: dict = defaultdict(list)
+    for idx, ob in enumerate(ocr_boxes):
+        by_page[ob.page].append(idx)
+    tokens = {idx: _line_tokens(ob) for idx, ob in enumerate(ocr_boxes)}
+    used_tokens: dict = defaultdict(set)   # ocr idx -> token indices consumed
+    used_whole: set = set()                # ocr idx consumed entirely (IoU path)
+    char_hit_lines: set = set()            # ocr idx corroborating single-letter words
 
     matched: List[MatchedWord] = []
-    used_ocr = set()
+
+    def _emit(w, bbox, text, visible, flags, classification):
+        matched.append(MatchedWord(
+            w.get("word_id", ""), w.get("page", 0), bbox, text, w.get("source", "text_layer"),
+            visible, flags, classification,
+            size=w.get("size"), bold=w.get("bold"), color=w.get("color"), font=w.get("font"),
+        ))
 
     for w in text_words:
-        bbox = tuple(w["bbox"])  # page pts
+        bbox = tuple(w["bbox"])
         text = w.get("text", "")
         visible = w.get("visible", True)
         flags = list(w.get("flags", []))
-        wid = w.get("word_id", "")
         page = w.get("page", 0)
-        source = w.get("source", "text_layer")
+        candidates = by_page.get(page, [])
+        folded = _fold(text)
+        if visible and _is_icon_glyph(w, folded):
+            _emit(w, bbox, text, visible, flags, ICON_GLYPH)
+            continue
+        # Region-only OCR: only words inside an OCRed region can be TEXT_SOURCE/MISMATCH
+        in_scope = True
+        if ocr_regions is not None and page in ocr_regions:
+            in_scope = any(_centre_in(bbox, r, margin) for r in ocr_regions[page])
 
-        best = None
-        best_iou = 0.0
-        for idx, ob in enumerate(ocr_boxes):
-            obbox = tuple(ob.bbox)
-            iou = _iou(bbox, obbox)
+        # (2) IoU path
+        best, best_iou = None, 0.0
+        for idx in candidates:
+            iou = _iou(bbox, tuple(ocr_boxes[idx].bbox))
             if iou >= iou_threshold and iou > best_iou:
-                best_iou = iou
-                best = (idx, ob.text)
-
-        if best is None:
-            if visible:
-                if ocr_available_pages is not None and page not in ocr_available_pages:
-                    # OCR unavailable for this page — trust text layer
-                    classification = VERIFIED
-                else:
-                    # visible in text layer but OCR did not find it
-                    flags.append(TEXT_ONLY)
-                    classification = TEXT_ONLY
+                best_iou, best = iou, idx
+        if best is not None and len(tokens[best]) <= 1:
+            used_whole.add(best)
+            if _fuzzy(_cmp(text), _cmp(ocr_boxes[best].text)) >= fuzzy_threshold or not in_scope:
+                classification = VERIFIED
             else:
-                classification = None  # hidden text, already flagged; do not emit as token
-            matched.append(
-                MatchedWord(
-                    wid, page, bbox, text, source, visible, flags, classification,
-                    size=w.get("size"),
-                    bold=w.get("bold"),
-                    color=w.get("color"),
-                    font=w.get("font"),
-                )
-            )
+                classification = MISMATCH
+                flags.append(MISMATCH)
+            _emit(w, bbox, text, visible, flags, classification)
             continue
 
-        idx, obtext = best
-        used_ocr.add(idx)
-        sim = _fuzzy(text, obtext)
-        if sim >= fuzzy_threshold:
-            classification = VERIFIED
-        else:
-            classification = MISMATCH
+        # (3) Line path
+        wt = _cmp(text) if any(c.isalnum() for c in folded) else ""
+        line_hit = False
+        best_line = None  # (score, idx, tok_i)
+        line_h = max(bbox[3] - bbox[1], 1.0)
+        best_key = None
+        for idx in candidates:
+            if not _centre_in(bbox, ocr_boxes[idx].bbox, margin):
+                continue
+            line_hit = True
+            if not wt:
+                continue
+            for ti, (tok, tb) in enumerate(tokens[idx]):
+                nt = _norm_tok(tok)
+                if not nt:
+                    continue
+                # token's estimated x-range must overlap the word (slack: 2 line
+                # heights or 3% of the OCR line width, char-proportional estimate)
+                slack = max(2 * line_h, 0.03 * (ocr_boxes[idx].bbox[2] - ocr_boxes[idx].bbox[0]))
+                near = tb[0] - slack <= bbox[2] and bbox[0] <= tb[2] + slack
+                elision_parts = [x for x in nt.split("'") if x] if "'" in nt else []
+                if ti in used_tokens[idx]:
+                    # a glued OCR token ("inLinkedinYoutube") may cover several words
+                    if near and len(wt) >= 2 and wt in nt and len(nt) > len(wt):
+                        score = 90.0  # reuse of a glued token ranks below fresh matches
+                    else:
+                        continue
+                elif near and len(wt) >= 2 and wt in nt and wt != nt:
+                    score = 95.0  # containment at the same position (exact equality ranks higher)
+                elif near and wt in elision_parts:
+                    score = 95.0  # French elision: "l'" + "Universite" read as "I'Universite"
+                else:
+                    score = fuzz.partial_ratio(wt, nt) if len(wt) <= len(nt) else fuzz.partial_ratio(nt, wt)
+                    # partial_ratio of a tiny fragment is meaningless: require the
+                    # shorter string to cover most of the longer one
+                    if min(len(wt), len(nt)) < 0.6 * max(len(wt), len(nt)):
+                        score = min(score, fuzz.ratio(wt, nt))
+                key = (score >= fuzzy_threshold, near, score)
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best_line = (score, idx, ti)
+        if best_line is not None and best_line[0] >= fuzzy_threshold:
+            used_tokens[best_line[1]].add(best_line[2])
+            _emit(w, bbox, text, visible, flags, VERIFIED)
+            continue
+        li = _char_at_position(wt, bbox, [ocr_boxes[i] for i in candidates], margin) if (line_hit and len(wt) == 1) else None
+        if li is not None:
+            # letter-spaced heading ("D I P L O M E S") read by OCR as one word
+            char_hit_lines.add(candidates[li])
+            _emit(w, bbox, text, visible, flags, VERIFIED)
+            continue
+        if line_hit and wt and visible and not in_scope:
+            _emit(w, bbox, text, visible, flags, VERIFIED)
+            continue
+        if line_hit and wt and visible:
             flags.append(MISMATCH)
-        matched.append(
-            MatchedWord(
-                wid, page, bbox, text, source, visible, flags, classification,
-                size=w.get("size"),
-                bold=w.get("bold"),
-                color=w.get("color"),
-                font=w.get("font"),
-            )
-        )
+            _emit(w, bbox, text, visible, flags, MISMATCH)
+            continue
+        if line_hit and not wt:
+            # punctuation-only word inside an OCR line: corroborated by the line
+            _emit(w, bbox, text, visible, flags, VERIFIED if visible else None)
+            continue
+        if visible and not wt:
+            # bullet / dash glyph outside every OCR line: OCR never reads these
+            _emit(w, bbox, text, visible, flags, ICON_GLYPH)
+            continue
 
-    unmatched = [ocr_boxes[i] for i in range(len(ocr_boxes)) if i not in used_ocr]
+        # No OCR evidence for this word
+        if visible:
+            # Not OCRed (page or region): keep the render witness (ghost-diff /
+            # contrast) as before -> trusted
+            trusted = (ocr_available_pages is not None and page not in ocr_available_pages) or not in_scope
+            if trusted:
+                classification = VERIFIED
+            else:
+                flags.append(TEXT_ONLY)
+                classification = TEXT_ONLY
+        else:
+            classification = None  # hidden text, already flagged; do not emit as token
+        _emit(w, bbox, text, visible, flags, classification)
+
+    # Glyph words (icons / bullets): OCR often reads them as "o", "C", "in" ...
+    glyph_boxes: dict = defaultdict(list)
+    for mw in matched:
+        if mw.classification == ICON_GLYPH:
+            h = max(mw.bbox[3] - mw.bbox[1], 1.0)
+            glyph_boxes[mw.page].append((mw.bbox[0] - h, mw.bbox[1] - h / 2, mw.bbox[2] + h, mw.bbox[3] + h / 2))
+
+    def _is_glyph_reading(page, tok, tb) -> bool:
+        if len(_fold(tok)) > 2:
+            return False
+        return any(_centre_in(tb, g, 0.0) for g in glyph_boxes.get(page, []))
+
+    # Unmatched OCR: whole lines nobody touched, plus leftover tokens of lines
+    # that were partly consumed (only tokens with alphanumerics).
+    unmatched: List[OcrBox] = []
+    for idx, ob in enumerate(ocr_boxes):
+        if idx in used_whole:
+            continue
+        used = used_tokens.get(idx)
+        if not used and idx in char_hit_lines and len(tokens[idx]) == 1:
+            continue  # letter-spaced heading line covered letter by letter
+        if not used:
+            toks = tokens[idx]
+            if len(toks) == 1 and _is_glyph_reading(ob.page, toks[0][0], toks[0][1]):
+                continue
+            unmatched.append(ob)
+            continue
+        for ti, (tok, tb) in enumerate(tokens[idx]):
+            if ti in used or not any(c.isalnum() for c in tok):
+                continue
+            if _is_glyph_reading(ob.page, tok, tb):
+                continue
+            unmatched.append(OcrBox(page=ob.page, bbox=list(tb), text=tok, confidence=ob.confidence))
     return matched, unmatched
 
 

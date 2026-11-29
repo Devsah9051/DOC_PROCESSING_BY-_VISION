@@ -21,7 +21,7 @@ from stages.s2_verify.render_engine import (
     _crop,
 )
 from stages.s2_verify.ocr import _scale, OcrUnavailable
-from stages.s2_verify.ocr_gate import run_ocr_gate, _audit_sample, MIN_TEXT_LAYER_WORDS, IMAGE_HEAVY_RATIO
+from stages.s2_verify.ocr_gate import run_ocr_gate, _audit_sample, MIN_TEXT_LAYER_WORDS, IMAGE_HEAVY_RATIO, region_scope
 from stages.s2_verify.injection_scanner import scan_injection_sources
 from stages.s2_verify.verdict_engine import (
     classify_text_layer,
@@ -211,6 +211,64 @@ def _build_block_records(matched):
     return block_records, clean_artifact_sha256
 
 
+
+def _second_look_regions(matched, max_regions: int) -> dict:
+    """Group TEXT_SOURCE words (no OCR line covered them) into tight line crops."""
+    groups: dict = {}
+    for w in matched:
+        if w.classification != TEXT_ONLY or not w.visible:
+            continue
+        h = max(w.bbox[3] - w.bbox[1], 1.0)
+        key = (w.page, round(((w.bbox[1] + w.bbox[3]) / 2) / h))
+        g = groups.get(key)
+        if g is None:
+            groups[key] = [w.bbox[0], w.bbox[1], w.bbox[2], w.bbox[3], h]
+        else:
+            g[0], g[1] = min(g[0], w.bbox[0]), min(g[1], w.bbox[1])
+            g[2], g[3] = max(g[2], w.bbox[2]), max(g[3], w.bbox[3])
+    regions: dict = {}
+    for (page, _), (x0, y0, x1, y1, h) in sorted(groups.items())[:max_regions]:
+        regions.setdefault(page, []).append([x0 - 6.0, y0 - 0.3 * h, x1 + 6.0, y1 + 0.3 * h])
+    return regions
+
+
+def classify_with_second_look(text_words, ocr_boxes, full_images, ocr_available_pages, ocr_regions,
+                              cfg, all_injection_texts):
+    """classify_text_layer + (ADR-038) one second look: lines the full-page OCR
+    missed are re-OCRed as tight crops, new non-duplicate boxes are added and
+    the words re-classified. Pure image work (no pymupdf doc access)."""
+    from stages.s2_verify import ocr as _ocr_mod
+    from stages.s2_verify.verdict_engine import _iou
+
+    matched, ocr_only = classify_text_layer(
+        text_words, ocr_boxes, ocr_available_pages=ocr_available_pages, ocr_regions=ocr_regions,
+    )
+    if not getattr(cfg, "ocr_second_look_enabled", False):
+        return matched, ocr_only
+    regions = _second_look_regions(matched, int(getattr(cfg, "ocr_second_look_max_regions", 20)))
+    if not regions:
+        return matched, ocr_only
+    new_boxes = []
+    for page, rects in regions.items():
+        img = full_images.get(page)
+        if img is None:
+            continue
+        for rect in rects:
+            try:
+                found = _ocr_mod.ocr_region(img, rect, page)
+            except _ocr_mod.OcrUnavailable:
+                continue
+            for ob in found:
+                if any(o.page == ob.page and _iou(tuple(o.bbox), tuple(ob.bbox)) > 0.3 for o in list(ocr_boxes) + new_boxes):
+                    continue  # duplicate of an existing line
+                new_boxes.append(ob)
+                all_injection_texts.append(ob.text)
+    if not new_boxes:
+        return matched, ocr_only
+    return classify_text_layer(
+        text_words, list(ocr_boxes) + new_boxes, ocr_available_pages=ocr_available_pages, ocr_regions=ocr_regions,
+    )
+
 def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     """Run Stage 2 over every page (synchronous).
     Returns (page_reports, flags, matched, ocr_only, clean_text, verdict,
@@ -232,8 +290,10 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
         full_images[pno] = orig
 
     audit_sample = _audit_sample(sha256, len(doc))
+    ocr_regions: dict = {}
     ocr_boxes, page_ocr_used, ocr_failed_pages_from_ocr_gate = run_ocr_gate(
-        doc, page_images, text_words, full_images, audit_sample, cfg, all_injection_texts
+        doc, page_images, text_words, full_images, audit_sample, cfg, all_injection_texts,
+        regions_out=ocr_regions,
     )
     for pno, used in page_ocr_used.items():
         if used:
@@ -251,8 +311,11 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     # Pages where OCR succeeded (not in ocr_unavailable_pages) can verify text-layer words.
     # ocr_failed_pages (from run_ocr_gate) + ocr_needed_pages (erase failed) are unavailable.
     ocr_unavailable_pages = set(ocr_failed_pages_from_ocr_gate) | ocr_failure_pages
-    ocr_available_pages = set(range(len(doc))) - ocr_unavailable_pages
-    matched, ocr_only = classify_text_layer(text_words, ocr_boxes, ocr_available_pages=ocr_available_pages)
+    # A page is OCR-available ONLY if OCR actually ran on it (ADR-038).
+    ocr_available_pages = {pno for pno, used in page_ocr_used.items() if used} - ocr_unavailable_pages
+    matched, ocr_only = classify_with_second_look(
+        text_words, ocr_boxes, full_images, ocr_available_pages, ocr_regions, cfg, all_injection_texts,
+    )
     for w in matched:
         if w.classification == MISMATCH:
             flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))
@@ -362,6 +425,9 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
             erased, needs_ocr = page_images[pno][1], page_images[pno][2]
             from stages.s2_verify.ocr_gate import _determine_regions
             regions = _determine_regions(page, words, full_images[pno], erased, needs_ocr, audit_sample, cfg)
+            scope = region_scope(regions)
+            if scope is not None:
+                ocr_regions[pno] = scope
             if not regions:
                 return pno, [], False
             try:
@@ -373,6 +439,7 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
                 return pno, [], True
             return pno, boxes, False
 
+    ocr_regions: dict = {}
     ocr_results = await asyncio.gather(*[_ocr_page(pno) for pno in range(len(doc))])
     ocr_boxes: List = []
     page_ocr_used: dict = {}
@@ -396,8 +463,12 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
     # Pages where OCR succeeded (not in ocr_unavailable_pages) can verify text-layer words.
     # ocr_failed_pages (from run_ocr_gate) + ocr_needed_pages (erase failed) are unavailable.
     ocr_unavailable_pages = set(ocr_failed_pages_from_ocr_gate) | ocr_failure_pages
-    ocr_available_pages = set(range(len(doc))) - ocr_unavailable_pages
-    matched, ocr_only = classify_text_layer(text_words, ocr_boxes, ocr_available_pages=ocr_available_pages)
+    # A page is OCR-available ONLY if OCR actually ran on it (ADR-038).
+    ocr_available_pages = {pno for pno, used in page_ocr_used.items() if used} - ocr_unavailable_pages
+    matched, ocr_only = await asyncio.to_thread(
+        classify_with_second_look,
+        text_words, ocr_boxes, full_images, ocr_available_pages, ocr_regions, cfg, all_injection_texts,
+    )
     for w in matched:
         if w.classification == MISMATCH:
             flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))

@@ -122,3 +122,5 @@ ocr_timeout: 30
 ocr_circuit_failure_threshold: 3
 ocr_circuit_open_seconds: 30
 ocr_batch_enabled: true
+ocr_second_look_enabled: true      # ADR-038: re-OCR crops of lines the full-page OCR missed
+ocr_second_look_max_regions: 20

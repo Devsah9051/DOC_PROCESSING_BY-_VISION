@@ -30,9 +30,68 @@ _ocr_singleton = None
 def _get_ocr():
     global _ocr_singleton
     if _ocr_singleton is None:
-        from paddleocr import PaddleOCR
-        _ocr_singleton = PaddleOCR(use_doc_ocr=False, use_doc_v2=False, lang="en", show_log=False)
+        _ocr_singleton = new_paddle_ocr()
     return _ocr_singleton
+
+
+def _major(version: str) -> int:
+    try:
+        return int(str(version).split(".")[0])
+    except Exception:
+        return 0
+
+
+def _needs_onednn_off() -> bool:
+    """PaddleOCR 2.x models on Paddle >= 3 fail in oneDNN ("OneDnnContext does
+    not have the input Filter" / fused_conv2d); Paddle 3 enables oneDNN for CPU
+    inference by default, ignoring PaddleOCR 2.x's enable_mkldnn=False."""
+    try:
+        import paddle
+        import paddleocr
+        return _major(getattr(paddleocr, "__version__", "0")) < 3 and _major(paddle.__version__) >= 3
+    except Exception:
+        return False
+
+
+def new_paddle_ocr():
+    """Construct PaddleOCR across 2.x / 3.x (3.x rejects show_log)."""
+    from paddleocr import PaddleOCR
+
+    def _build():
+        try:
+            return PaddleOCR(lang="en", show_log=False)
+        except TypeError:
+            return PaddleOCR(lang="en")
+
+    if not _needs_onednn_off():
+        return _build()
+    # 2.x creates its predictors inside __init__: force oneDNN off only for the
+    # duration of construction, then restore paddle.inference.Config.
+    import paddle.inference as pinf
+    orig_init = pinf.Config.__init__
+    orig_enable = pinf.Config.enable_mkldnn
+
+    def _init(self, *a, **k):
+        orig_init(self, *a, **k)
+        try:
+            self.disable_mkldnn()
+        except Exception:
+            pass
+
+    pinf.Config.__init__ = _init
+    pinf.Config.enable_mkldnn = lambda self, *a, **k: None
+    try:
+        return _build()
+    finally:
+        pinf.Config.__init__ = orig_init
+        pinf.Config.enable_mkldnn = orig_enable
+
+
+def invoke_ocr(model, image_rgb):
+    """2.x exposes .ocr(); 3.x exposes .predict() (and a deprecated .ocr())."""
+    if hasattr(model, "ocr"):
+        return model.ocr(image_rgb)
+    return model.predict(image_rgb)
 
 
 def _scale() -> float:
@@ -79,6 +138,77 @@ def _parse_ocr_result(res) -> List[tuple]:
     return out
 
 
+def _box_to_xyxy(box) -> Optional[List[float]]:
+    try:
+        arr = np.asarray(box, dtype=float)
+    except Exception:
+        return None
+    if arr.size == 4 and arr.ndim == 1:  # already [x0, y0, x1, y1]
+        x0, y0, x1, y1 = arr.tolist()
+        return [min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)]
+    try:
+        pts = arr.reshape(-1, 2)
+    except Exception:
+        return None
+    return [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
+
+
+def _parse_3x_mapping(r) -> List[tuple]:
+    """3.x OCRResult (dict-like): rec_texts / rec_scores / rec_polys|rec_boxes|dt_polys."""
+    try:
+        texts = list(r.get("rec_texts") or [])
+        scores = list(r.get("rec_scores") or [])
+        polys = None
+        for key in ("rec_polys", "rec_boxes", "dt_polys"):
+            v = r.get(key)
+            if v is not None and len(v):
+                polys = list(v)
+                break
+    except Exception:
+        return []
+    if polys is None:
+        return []
+    out = []
+    for i in range(min(len(texts), len(scores), len(polys))):
+        xyxy = _box_to_xyxy(polys[i])
+        if xyxy is not None:
+            out.append((xyxy, str(texts[i]), float(scores[i])))
+    return out
+
+
+def parse_ocr_output(res) -> List[tuple]:
+    """Version-agnostic PaddleOCR result parser.
+
+    Handles 3.x result objects (.boxes/.texts/.scores, or dict-like
+    rec_texts/rec_scores/rec_polys) and 2.x nested lists
+    [[ [box, (text, conf)], ... ]] (one inner list per image, None if empty).
+    Returns list of (bbox_px [x0,y0,x1,y1], text, conf).
+    """
+    out: List[tuple] = []
+    if not res:
+        return out
+    seq = res if isinstance(res, (list, tuple)) else [res]
+    for item in seq:
+        if item is None:
+            continue
+        if hasattr(item, "boxes") and hasattr(item, "texts"):
+            out.extend(_parse_ocr_result(item))
+            continue
+        if hasattr(item, "get") and not isinstance(item, (list, tuple)):
+            out.extend(_parse_3x_mapping(item))
+            continue
+        # 2.x: list of [box, (text, conf)] for one image
+        for entry in item:
+            try:
+                box, (text, conf) = entry[0], (entry[1][0], entry[1][1])
+            except Exception:
+                continue
+            xyxy = _box_to_xyxy(box)
+            if xyxy is not None:
+                out.append((xyxy, str(text), float(conf)))
+    return out
+
+
 def ocr_image(image_rgb: np.ndarray) -> List[tuple]:
     """Run PaddleOCR on an RGB image. Returns list of (bbox_px, text, conf).
 
@@ -87,15 +217,10 @@ def ocr_image(image_rgb: np.ndarray) -> List[tuple]:
     """
     try:
         ocr = _get_ocr()
-        res = ocr.predict(image_rgb)
+        res = invoke_ocr(ocr, image_rgb)
     except Exception as e:
         raise OcrUnavailable(f"OCR engine unavailable: {e}")
-    boxes: List[tuple] = []
-    if not res:
-        return boxes
-    for r in res:
-        boxes.extend(_parse_ocr_result(r))
-    return boxes
+    return parse_ocr_output(res)
 
 
 def ocr_region(image_rgb: np.ndarray, region_pts: List[float], page: int) -> List[OcrBox]:
