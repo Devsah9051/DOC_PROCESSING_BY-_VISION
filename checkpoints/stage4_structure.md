@@ -251,5 +251,5 @@ No direct config file dependencies. Uses `SECTION_ALIASES` constant and regex pa
 
 ## Checkpoint Status
 **Status:** COMPLETE — all spec Section 8 requirements implemented
-**Last Verified:** 2026-11-28 — All 34 Stage 4 tests pass; 199 total tests pass (196 passed, 3 skipped without PostgreSQL)
+**Last Verified:** 2026-11-28 — All 34 Stage 4 tests pass; 204 total tests pass (201 passed, 3 skipped without PostgreSQL)
 **Next Review:** When Stage 5 normalisation is extended

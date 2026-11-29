@@ -248,18 +248,7 @@ def govern_post(
     proceed = tier != "QUARANTINE"
     reason = "post_gate_passed" if proceed else f"quarantined: total={total:.1f} >= {QUARANTINE_THRESHOLD}"
 
-    # Audit log entry (GATE_DECISION)
-    append_log("GATE_DECISION", {
-        "upload_id": upload_id,
-        "sha256": sha256,
-        "decision": tier,
-        "total": total,
-        "rule_ids": rule_ids,
-        "file_state_hash": fs_hash,
-        "elapsed_ms": round((time.time() - t0) * 1000, 2),
-    })
-
-    # Single audit write to governance_audit_log via append_only_log; fail closed.
+    # Single audit write to governance_audit_log via append_only_log; fail closed (no zero-hash fallback).
     db.audit_insert(upload_id, sha256, tier, rule_ids, quarantine_payload)
 
     return {"proceed": proceed, "reason": reason, "file_state": file_state}

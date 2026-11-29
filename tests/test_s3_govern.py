@@ -28,3 +28,24 @@ def test_govern_post_quarantine_stops():
     result = govern_post("u1", "sha", v)
     assert result["proceed"] is False
     assert "quarantined" in result["reason"]
+
+
+# --- Fix 2: Single audit write per decision ---
+
+def test_govern_post_single_audit_row():
+    """Exactly one append_only_log row per governance decision (audit_insert writes through append_only_log)."""
+    from unittest import mock
+    import stages.s3_govern as sg
+
+    v = Verdict(status="CLEAN", score=1.0, rules=[], reasons=[])
+
+    append_log_calls = []
+    def fake_append_log(kind, payload):
+        append_log_calls.append((kind, payload))
+
+    with mock.patch.object(sg.db, "audit_insert", side_effect=lambda *a, **k: None), \
+         mock.patch.object(sg, "append_log", side_effect=fake_append_log):
+        result = govern_post("u1", "sha", v)
+        # govern_post should NOT call append_log directly — only db.audit_insert
+        assert len(append_log_calls) == 0, f"Expected 0 direct append_log calls, got {len(append_log_calls)}"
+        assert result["proceed"] is True

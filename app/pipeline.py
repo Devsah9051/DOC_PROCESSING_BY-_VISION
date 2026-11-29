@@ -471,6 +471,17 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         out.signature = seal_fields(out.report_hash, "", versions)
         return out
     clean_artifact_sha256 = clean_hash([])
+    # ---- Stage 3 pre-gate (before Stage 2 verify) ----
+    scan_findings_dicts = [{"rule_id": f.rule_id, "stage": f.stage, "severity": f.severity, "description": f.description, "matched_strings": f.matched_strings} for f in (ctx.scan_findings or [])]
+    t0 = _now_ms()
+    pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts, version_seq=getattr(ctx, "version_seq", 0))
+    record("stage3_pre_gate", t0)
+    if not pre_result["proceed"]:
+        out = _failed_output(sha256, pre_result["reason"], timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
+        if doc is not None: doc.close()
+        return out
     if doc is None:
         clean_text = sanitized_artifact.sanitized_bytes.decode("utf-8", errors="replace") if sanitized_artifact.sanitized_bytes else ""
         matched: List = []
@@ -480,7 +491,11 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             matched.append(type("WordRecord", (), {"word_id": f"w{word_id}", "page": 1, "bbox": [round(x, 2), 0.0, round(x + width, 2), 12.0], "text": wtext, "source": "text_layer", "visible": True, "flags": [], "size": 12.0, "bold": False, "color": 0, "font": "Helvetica", "classification": "VERIFIED"})())
             x += width + 6.0; word_id += 1
         ocr_only: List = []
-        verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
+        # S1-4: Non-PDF parity — DOCX cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
+        if ctx.file_type == "docx":
+            verdict = Verdict(status="REVIEW", score=0.0, rules=["NON_PDF_PARITY"], reasons=["non_pdf_synthetic_provenance_review"])
+        else:
+            verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
         block_records = []; parse_status = "PARSED"
         block_hashes = [block_hash({"block_id": w.word_id, "page": w.page, "bbox": list(w.bbox), "verdict": w.classification or "UNCORROBORATED_NOT_VISIBLE"}) for w in matched]
         clean_artifact_sha256 = clean_hash(block_hashes) if block_hashes else clean_hash([])
@@ -497,22 +512,6 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             out.signature = seal_fields(out.report_hash, "", versions)
             if doc is not None: doc.close()
             return out
-    try:
-        scan_findings_dicts = [{"rule_id": f.rule_id, "stage": f.stage, "severity": f.severity, "description": f.description, "matched_strings": f.matched_strings} for f in (ctx.scan_findings or [])]
-        t0 = _now_ms()
-        pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts, version_seq=getattr(ctx, "version_seq", 0))
-        record("stage3_pre_gate", t0)
-        if not pre_result["proceed"]:
-            out = _failed_output(sha256, pre_result["reason"], timings_ms)
-            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-            out.signature = seal_fields(out.report_hash, "", versions)
-            return out
-    except Exception as exc:
-        record("stage3_pre_gate", t0)
-        out = _failed_output(sha256, f"pre_gate: {exc}", timings_ms)
-        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-        out.signature = seal_fields(out.report_hash, "", versions)
-        return out
     t0 = _now_ms(); file_state = None
     try:
         quarantine_payload = None

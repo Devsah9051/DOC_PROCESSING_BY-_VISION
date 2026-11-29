@@ -146,7 +146,7 @@ def compute_verdict(
     weak_score: float,
     weights: dict,
 ) -> object:
-    """3.10 Verdict: strong injection => QUARANTINE. Weighted score > threshold => SUSPICIOUS.
+    """3.10 Verdict: strong injection => QUARANTINE. Weighted score > threshold => REVIEW.
     flags: list of (rule_id, evidence, severity[, page]). Uses RULES registry weights
     with fallback to the weights parameter. Hard rules trigger immediate QUARANTINE."""
     from app.schemas import Verdict

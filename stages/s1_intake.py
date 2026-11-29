@@ -68,6 +68,61 @@ def detect_track(filename: str) -> str:
     return "resume"
 
 
+# S1-2: scan DOCX link targets + metadata for injection text (reuse Stage 2 patterns)
+DOCX_INJECTION_PATTERNS = [
+    r"ignore\s+all\s+previous\s+instructions",
+    r"disregard\s+all\s+prior\s+instructions",
+    r"system\s*[:]",
+    r"you\s+are\s+now\s+a",
+    r"jailbreak",
+    r"prompt\s+injection",
+    r"override\s+safety",
+    r"forget\s+everything",
+    r"new\s+instructions\s*[:]",
+]
+
+
+def _scan_docx_parts_for_injection(file_bytes: bytes) -> list[ScanFinding]:
+    """Scan DOCX document.xml, headers, and core props for injection patterns."""
+    import re
+    findings: list[ScanFinding] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            parts_to_scan = []
+            for name in zf.namelist():
+                if name == "word/document.xml":
+                    parts_to_scan.append(("word/document.xml", zf.read(name)))
+                elif name.startswith("word/header") and name.endswith(".xml"):
+                    try:
+                        parts_to_scan.append((name, zf.read(name)))
+                    except Exception:
+                        pass
+                elif name == "docProps/core.xml":
+                    try:
+                        parts_to_scan.append(("docProps/core.xml", zf.read(name)))
+                    except Exception:
+                        pass
+            for part_name, content in parts_to_scan:
+                try:
+                    text = content.decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                for pat in DOCX_INJECTION_PATTERNS:
+                    if re.search(pat, text, re.IGNORECASE):
+                        findings.append(ScanFinding(
+                            rule_id="DOCX_INJECTION_PATTERN",
+                            stage="injection",
+                            scan_layer="docx_metadata",
+                            severity="High",
+                            description=f"Injection pattern detected in {part_name}",
+                            matched_strings=[pat],
+                        ))
+                        break  # one finding per part
+    except zipfile.BadZipFile:
+        pass
+    return findings
+
+
 def _build_version_id(sha256: str, seq: int) -> str:
     return f"{sha256[:16]}:v{seq}"
 
@@ -196,6 +251,33 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
                             reason="archive_bomb",
                             scan_findings=raw_findings,
                         )
+                    # S1-1: encrypted DOCX entries (password flag bit 0)
+                    if entry.flag_bits & 0x1:
+                        raw_findings.append(ScanFinding(
+                            rule_id="DOCX_ENCRYPTED",
+                            stage="encryption",
+                            scan_layer="encryption",
+                            severity="High",
+                            description=f"DOCX entry is password-protected / encrypted: {entry.filename}",
+                        ))
+                        return IntakeContext(
+                            outcome="BLOCKED", sha256=sha, size_bytes=size_bytes, filename=filename,
+                            file_type=file_type, track=track,
+                            version_id="", version_seq=0, uploaded_at=uploaded_at,
+                            reason="encrypted",
+                            scan_findings=raw_findings,
+                        )
+                # S1-2: scan link targets + metadata for injection text
+                injection_findings = _scan_docx_parts_for_injection(file_bytes)
+                if injection_findings:
+                    raw_findings.extend(injection_findings)
+                    return IntakeContext(
+                        outcome="BLOCKED", sha256=sha, size_bytes=size_bytes, filename=filename,
+                        file_type=file_type, track=track,
+                        version_id="", version_seq=0, uploaded_at=uploaded_at,
+                        reason="docx_injection_pattern",
+                        scan_findings=raw_findings,
+                    )
         except zipfile.BadZipFile:
             raw_findings.append(ScanFinding(
                 rule_id="BAD_ZIP",

@@ -63,7 +63,7 @@ python scripts/benchmark.py
 | cdr_reconstruct_docx | true | Apply CDR to DOCX files |
 | contrast_min | 1.5 | WCAG contrast threshold |
 | min_ink | 0.02 | Min ink share for NOT_VISIBLE |
-| suspicious_score | 5.0 | Score threshold for SUSPICIOUS |
+| suspicious_score | 5.0 | Score threshold for REVIEW |
 | review_threshold | 2.0 | Review threshold for suspicion rating |
 | quarantine_threshold | 5.0 | Quarantine threshold for suspicion rating |
 | audit_rate | 0.05 | Audit sample rate |
@@ -175,7 +175,7 @@ npm run build      # production build (dist/)
 | `verifier_enabled` | false | Enable independent verifier L1-L3 (ADR-025) |
 
 ## Test Count
-**199 tests** (196 passed, 3 skipped without PostgreSQL).
+**204 tests** (201 passed, 3 skipped without PostgreSQL).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest
