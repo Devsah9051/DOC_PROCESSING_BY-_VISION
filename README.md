@@ -194,9 +194,11 @@ npm run build      # production build (dist/)
 | `verifier_enabled` | false | Enable independent verifier L1-L3 per upload (ADR-025, ADR-036) |
 | `structure_flags_feed_verdict` | false | Stage 4/5 flags may lift CLEAN→REVIEW (never QUARANTINE) (ADR-037) |
 | `proposer_agreement_threshold` | 0.8 | Proposer agreement gate, Jaccard over section names (ADR-037) |
+| `ocr_second_look_enabled` | true | Re-OCR crops of lines the full-page OCR missed (ADR-038) |
+| `ocr_second_look_max_regions` | 20 | Max second-look crops per document (ADR-038) |
 
 ## Test Count
-**253 tests** (250 passed, 3 skipped).
+**296 tests** (293 passed, 3 skipped).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest

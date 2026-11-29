@@ -144,7 +144,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 253 tests (250 passed, 3 skipped).**
+**Total: 296 tests (293 passed, 3 skipped).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -352,7 +352,7 @@ If Stage 4 structure causes issues:
 ---
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 253 (250 passed, 3 skipped)
+**Total Tests:** 296 (293 passed, 3 skipped)
 
 ---
 
@@ -434,7 +434,7 @@ All new fields included in `compute_report_hash` so the seal attests to them.
 All levels behind `verifier_enabled` (default false). When on, the pipeline runs L1-L3 per upload and appends a `VERIFIER_RESULT` log entry. New file only; no existing code modified.
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 253 (250 passed, 3 skipped)
+**Total Tests:** 296 (293 passed, 3 skipped)
 
 ---
 
@@ -466,7 +466,7 @@ All levels behind `verifier_enabled` (default false). When on, the pipeline runs
 `verify_pages()` reduced to ~95 lines: iterate pages → extract → rules → render/ghost/contrast → OCR gate → classify → injection scan → verdict → clean text → block hashes → return 9-tuple (signature unchanged).
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 253 (250 passed, 3 skipped)
+**Total Tests:** 296 (293 passed, 3 skipped)
 
 ---
 
@@ -498,7 +498,7 @@ All levels behind `verifier_enabled` (default false). When on, the pipeline runs
 | `ocr_batch_enabled` | true | Enable batch OCR mode |
 
 **Last Updated:** 2026-11-29  
-**Total Tests:** 253 (250 passed, 3 skipped)
+**Total Tests:** 296 (293 passed, 3 skipped)
 
 ---
 
@@ -683,3 +683,39 @@ All changes additive (new optional fields, new helpers, new params with defaults
 | P2 | Sync and async pipelines were two drifting copies | `_phase1_engine()` generator holds the whole flow once and yields a single Stage 2 request; `run_phase1` / `run_phase1_async` are thin drivers (`verify_pages` vs `await verify_pages_async`). Pure refactor, no flag: a flag would have meant keeping both copies (the drift). Side effect: async now honours the pre-gate cache hit like sync. Parity tests compare sealed output byte-for-byte. |
 
 Tests: `tests/test_p1_p2_fixes.py`. Total 253 tests (250 passed, 3 skipped).
+
+## Decision ADR-038: OCR Witness + Remaining Phase 1 Fixes
+
+**Status:** Implemented
+**Scope:** `stages/s2_verify/ocr.py`, `stages/s2_verify/ocr_service.py`, `stages/s2_verify/verdict_engine.py`, `stages/s2_verify/ocr_gate.py`, `stages/s2_verify/__init__.py` (Stage 2 edits approved for items 1-3), `stages/s4_structure.py`, `app/pipeline.py`, `app/verifier.py`, `app/log.py`, `app/config.py`, `config/config.yaml`, `pyproject.toml`
+
+### Motivation
+Real PaddleOCR never produced boxes in this environment (PaddleOCR 2.10 has no `predict()`, the constructor passed 3.x-only kwargs, and Paddle 3.x oneDNN breaks 2.x models with `OneDnnContext does not have the input Filter`). When OCR did run, it returns LINE boxes while the matcher expected WORD boxes, matched across pages, and treated pages that were never OCRed as OCR-checked, so clean résumés became TEXT_SOURCE / MISMATCH → QUARANTINE.
+
+### Stage 2 OCR witness (P0)
+| # | Fix |
+|---|-----|
+| 1 | `invoke_ocr()` calls `.ocr()` when present else `.predict()`; `new_paddle_ocr()` builds `PaddleOCR(lang="en", show_log=False)` with a `TypeError` fallback; on PaddleOCR 2.x + Paddle ≥ 3, oneDNN is disabled on `paddle.inference.Config` **only during construction**. `parse_ocr_output()` handles 3.x objects (`.boxes/.texts/.scores`), 3.x dict results (`rec_texts/rec_scores/rec_polys`) and 2.x lists (`[[box,(text,conf)],...]`). |
+| 2 | `classify_text_layer`: same-page OCR only; IoU path first; line path = word centre inside an OCR line (+`ocr_margin`) and a fuzzy token match (`partial_ratio ≥ fuzzy_threshold`); a line is consumed only for the tokens its words cover, the rest stay OCR_ONLY. Comparison-only folding (never changes clean_text): accents, LaTeX spacing diacritics (`` `a``, `Aoˆut`), curly quotes, I/l/1 and O/0 confusables; positional containment for glued tokens (`inLinkedinYoutube`); French elisions; letter-spaced headings (`D I P L O M E S`). Icon-font glyphs (FontAwesome…) and bullet glyphs outside any line → `ICON_GLYPH` (no finding, not clean text); OCR's reading of a glyph is absorbed by it. |
+| 3 | A page is OCR-available only if OCR actually ran on it (`page_ocr_used`); region-only OCR limits TEXT_SOURCE / MISMATCH to words inside an OCRed region (sync + async). **Second look** (`ocr_second_look_enabled`, default **on**, `ocr_second_look_max_regions` 20): lines the full-page OCR missed are re-OCRed as tight crops and re-classified. It only adds OCR evidence (a word still needs an OCR match), so it cannot hide a finding; it is a flag so it can be turned off. |
+
+### P1
+| # | Fix |
+|---|-----|
+| 4 | Date ranges skip phone / email / URL spans; year-only values bounded to 1950..(as_of + 6). Real phone spans = leading `+` or ≥ 9 digits, never a bare `YYYY - YYYY` (stops year ranges becoming phone fields). |
+| 5 | `DATE_RE` month-year uses the EN+FR month vocabulary (`Engineer 2019`, `Windows 2019`, `Office 2016` are not dates). |
+| 6 | `run_phase1_async` runs every non-Stage-2 engine step via `asyncio.to_thread` (strictly sequential → no concurrent pymupdf use); `verify_pages_async` stays on the loop; Stage 2 classification + second look also run in a thread. |
+| 7 | Stage 2 exception and post-gate exception outputs are audited (`FAILED` / `PIPELINE_ERROR`). |
+
+### P2
+| # | Fix |
+|---|-----|
+| 8 | `WordIndex.find_all` / `lookup_all` → all word ids + union bbox (`find()` unchanged); fields and date intervals link all their words. |
+| 9 | Canonical early-exit seal: `norm_hash(model_dump − signature/report_hash/timings_ms)` + real file_state hash. `pipeline_version` 1.0.0 → **1.1.0**; the verifier accepts legacy forms only for rows with an older `pipeline_version`. |
+| 10 | `STRUCTURE_FEED` log entry `{upload_id, sha256, from, to, rules}` when the verdict feed lifts the tier. Log kinds `PIPELINE_FAILED`, `VERIFIER_RESULT`, `STRUCTURE_FEED` registered (VERIFIER_RESULT had been rejected by the kind check and dropped). |
+| 11 | Defensive OcrBox → WordRecord in `extract_structure`; R11/F1 format set computed once; F3 only same page + same line with ≥ 25 % overlap; JD aliases `requirements`, `qualifications required`, `responsibilities`, `missions`; `[tool.pytest.ini_options] testpaths = ["tests"]`. |
+
+### Operational note
+Full-page PaddleOCR 2.x on CPU with oneDNN off takes ~33 s per page on the reference machine, above `ocr_timeout: 30` (ADR-015 thresholds unchanged). With the default timeout the full-page OCR call times out, the page is treated as not-OCRed and words keep the render witness. Raise `ocr_timeout` (or run OCR on faster hardware / PaddleOCR 3.x) for the OCR witness to apply on every upload.
+
+Tests: `tests/test_phase1_remaining.py`. Total 296 tests (293 passed, 3 skipped).
