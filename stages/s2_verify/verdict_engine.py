@@ -150,6 +150,7 @@ def compute_verdict(
     flags: list of (rule_id, evidence, severity[, page]). Uses RULES registry weights
     with fallback to the weights parameter. Hard rules trigger immediate QUARANTINE."""
     from app.schemas import Verdict
+    from collections import Counter
 
     # Aggregate per (rule_id, page) with caps
     flags = aggregate_flags(flags)
@@ -167,22 +168,34 @@ def compute_verdict(
             reasons.insert(0, f"HARD_RULE: {rule_id}")
             return Verdict(status=status, score=10.0, rules=[rule_id], reasons=reasons)
 
-    # Compute weighted score using RULES registry (fall back to weights param)
-    for flag in flags:
-        rule_id = flag[0]
+    # Strong injection => immediate QUARANTINE (hard rule equivalent)
+    if strong_injection:
+        status = "QUARANTINE"
+        return Verdict(status=status, score=10.0, rules=["INJECTION_STRONG"], reasons=["INJECTION_STRONG: strong injection pattern detected"])
+
+    # Count flags per rule_id (after aggregation)
+    rule_counts = Counter(flag[0] for flag in flags)
+
+    # Compute weighted score: weight per rule family (not per occurrence)
+    # The cap in RULES limits flag emission; weight is the family's total contribution
+    for rule_id, count in rule_counts.items():
         rule_entry = RULES.get(rule_id)
         if rule_entry:
             w = float(rule_entry[1])
         else:
             w = float(weights.get(rule_id, weights.get(rule_id.lower(), 1.0)))
         score += w
-        rules.append(rule_id)
-        reasons.append(f"{rule_id}: {flag[1] if len(flag) > 1 else ''}")
+        # Only add unique rule_ids to rules list
+        if rule_id not in rules:
+            rules.append(rule_id)
+        # Add reason for this rule_id (use first flag's evidence)
+        for flag in flags:
+            if flag[0] == rule_id:
+                reasons.append(f"{rule_id}: {flag[1] if len(flag) > 1 else ''}")
+                break
 
-    if strong_injection:
-        status = "QUARANTINE"
-        reasons.insert(0, "INJECTION_STRONG: strong injection pattern detected")
-    elif score >= config.quarantine_threshold:
+    # Add threshold reason
+    if score >= config.quarantine_threshold:
         status = "QUARANTINE"
         reasons.insert(0, f"weighted_score={score:.2f} >= quarantine_threshold={config.quarantine_threshold}")
     elif score >= config.review_threshold:
@@ -190,6 +203,25 @@ def compute_verdict(
         reasons.insert(0, f"weighted_score={score:.2f} >= review_threshold={config.review_threshold}")
     else:
         status = "CLEAN"
+
+    # Deduplicate reasons: keep threshold reason (at index 0) + unique rule:evidence pairs
+    if reasons:
+        threshold_reason = reasons[0] if reasons[0].startswith(("HARD_RULE:", "INJECTION_STRONG:", "weighted_score=")) else None
+        rule_reasons = reasons[1:] if threshold_reason else reasons
+
+        # Deduplicate rule_reasons while preserving order
+        seen_reasons = set()
+        unique_rule_reasons = []
+        for r in rule_reasons:
+            if r not in seen_reasons:
+                seen_reasons.add(r)
+                unique_rule_reasons.append(r)
+
+        # Reconstruct reasons: threshold_reason first (if exists), then unique rule reasons
+        if threshold_reason:
+            reasons = [threshold_reason] + unique_rule_reasons
+        else:
+            reasons = unique_rule_reasons
 
     return Verdict(status=status, score=round(score, 2), rules=rules, reasons=reasons)
 

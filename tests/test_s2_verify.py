@@ -115,3 +115,26 @@ def test_compute_verdict_suspicious():
 def test_compute_verdict_clean():
     v = compute_verdict([("TINY_FONT", "e", "medium")], strong_injection=False, weak_score=0.0, weights={"TINY_FONT": 3.0})
     assert v.status == "REVIEW"
+
+
+def test_compute_verdict_zero_width_capped():
+    """3 zero-width chars (weight 3.0, cap 3) should score 3.0 → REVIEW, not 9.0 → QUARANTINE."""
+    flags = [
+        ("ZERO_WIDTH_CHAR", "zero-width/format char", "medium", 0),
+        ("ZERO_WIDTH_CHAR", "zero-width/format char", "medium", 0),
+        ("ZERO_WIDTH_CHAR", "zero-width/format char", "medium", 0),
+    ]
+    v = compute_verdict(flags, strong_injection=False, weak_score=0.0, weights={"ZERO_WIDTH_CHAR": 3.0})
+    assert v.status == "REVIEW"
+    assert v.score == 3.0  # weight × min(count=3, cap=3) = 3.0 × 1 = 3.0 (per rule family)
+
+
+def test_compute_verdict_strong_injection_still_quarantine():
+    """Strong injection should still trigger QUARANTINE regardless of scoring."""
+    flags = [
+        ("ZERO_WIDTH_CHAR", "zero-width/format char", "medium", 0),
+        ("ZERO_WIDTH_CHAR", "zero-width/format char", "medium", 0),
+    ]
+    v = compute_verdict(flags, strong_injection=True, weak_score=0.0, weights={"ZERO_WIDTH_CHAR": 3.0})
+    assert v.status == "QUARANTINE"
+    assert v.score == 10.0

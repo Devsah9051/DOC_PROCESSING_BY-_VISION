@@ -21,6 +21,7 @@ Document structure detection from clean text — section detection, field extrac
 ## Return Type
 `StructureResult` containing:
 - `sections`: List[Section] — detected sections with text, word_ids, bbox
+- `lines`: List[Line] — line objects with text, bbox, size_max, size_median, bold_ratio, caps_ratio, x0, gap_before, page, line_class (HEADING/BODY/LIST_ITEM/PAGE_FURNITURE)
 - `fields`: List[Field] — extracted fields (email, phone, URL, LinkedIn, GitHub, date)
 - `date_intervals`: List[DateInterval] — date ranges with start/end/is_present
 - `labels`: List[Dict[str, str]] — field → label mapping (CONTRADICTION/CONFLICT/FACT/NOT_EVALUATED)

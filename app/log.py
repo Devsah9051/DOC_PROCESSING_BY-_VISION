@@ -13,6 +13,7 @@ LOG_ENTRY_KINDS = {
     "HUMAN_DECISION",
     "TOMBSTONE",
     "CHECKPOINT",
+    "DB_ERROR",
 }
 
 

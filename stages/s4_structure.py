@@ -335,22 +335,45 @@ def _is_heading_line(line: Line, body_median_size: Optional[float], cfg) -> bool
 
 
 def _build_lines(word_records, cfg) -> List[Line]:
-    """Group word_records by page + rounded y0 into Line objects.
+    """Group word_records by page + rounded y0 + column into Line objects.
 
     Computes per-line: text, bbox, size_max, size_median, bold_ratio,
     caps_ratio, x0, gap_before, page.
     Also computes line_pitch = median Δy between consecutive lines.
     """
-    # Group by (page, rounded y0)
-    line_dict: Dict[Tuple[int, int], List] = {}
+    # Group by (page, rounded y0) first, then split by x0 gaps (columns)
+    page_y0_dict: Dict[Tuple[int, int], List] = {}
     for wr in word_records:
         page = getattr(wr, "page", 1)
         y0 = round(wr.bbox[1] / 10) * 10  # round to nearest 10pt line bucket
         key = (page, y0)
-        line_dict.setdefault(key, []).append(wr)
+        page_y0_dict.setdefault(key, []).append(wr)
 
-    # Sort keys by (page, y0)
-    sorted_keys = sorted(line_dict.keys(), key=lambda k: (k[0], k[1]))
+    # For each (page, y0) group, split into columns by x0 gaps
+    line_dict: Dict[Tuple[int, int, int], List] = {}  # (page, y0, column) -> words
+    for (page, y0), wrs in page_y0_dict.items():
+        wrs_sorted = sorted(wrs, key=lambda w: round(w.bbox[0]))
+        if not wrs_sorted:
+            continue
+        
+        # Split into columns by large x0 gaps (> 80pt)
+        columns = []
+        current_col = [wrs_sorted[0]]
+        for w in wrs_sorted[1:]:
+            prev_x1 = current_col[-1].bbox[2]
+            curr_x0 = w.bbox[0]
+            if curr_x0 - prev_x1 > 80:  # significant gap = new column
+                columns.append(current_col)
+                current_col = [w]
+            else:
+                current_col.append(w)
+        columns.append(current_col)
+        
+        for col_idx, col_wrs in enumerate(columns):
+            line_dict[(page, y0, col_idx)] = col_wrs
+
+    # Sort keys by (page, y0, column)
+    sorted_keys = sorted(line_dict.keys(), key=lambda k: (k[0], k[1], k[2]))
 
     lines: List[Line] = []
     prev_y1: Optional[float] = None
@@ -358,7 +381,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
     y_positions: List[float] = []
 
     for key in sorted_keys:
-        page, y0_bucket = key
+        page, y0_bucket, col_idx = key
         wrs = sorted(line_dict[key], key=lambda w: round(w.bbox[0]))
 
         # Merge text left-to-right
@@ -378,13 +401,13 @@ def _build_lines(word_records, cfg) -> List[Line]:
         size_median = sorted(sizes)[len(sizes) // 2] if sizes else None
 
         bold_count = sum(1 for w in wrs if w.bold)
-        bold_ratio = bold_ratio = bold_count / len(wrs) if wrs else None
+        bold_ratio = bold_count / len(wrs) if wrs else None
 
         # Caps ratio
         alpha_chars = [c for c in text if c.isalpha()]
         caps_ratio = sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars) if alpha_chars else None
 
-        # Gap before
+        # Gap before (only compare with previous line on same page)
         gap_before = None
         if prev_y1 is not None and page == prev_page:
             gap_before = round(y0 - prev_y1, 1)
@@ -442,15 +465,15 @@ def _classify_lines(lines: List[Line], body_median_size: Optional[float], cfg) -
             line.line_class = "HEADING"
 
     # Second pass: detect PAGE_FURNITURE (same text at same position on >= 2 pages)
-    from collections import Counter
-    text_pos_counter: Dict[Tuple[str, int], int] = Counter()
+    from collections import Counter, defaultdict
+    text_pos_pages: Dict[Tuple[str, int], Set[int]] = defaultdict(set)
     for line in lines:
         key = (line.text.strip().lower(), round(line.x0 or 0))
-        text_pos_counter[key] += 1
+        text_pos_pages[key].add(line.page)
 
     for line in lines:
         key = (line.text.strip().lower(), round(line.x0 or 0))
-        if text_pos_counter[key] >= 2:
+        if len(text_pos_pages[key]) >= 2:
             line.line_class = "PAGE_FURNITURE"
 
     # Third pass: detect LIST_ITEM (lines starting with bullet/number/dash)
@@ -465,51 +488,53 @@ def _classify_lines(lines: List[Line], body_median_size: Optional[float], cfg) -
 
 
 def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List[str]]:
-    """Segment lines into sections starting at each heading OR wide gap.
-
-    Returns (sections, rule_flags).
+    """Segment lines into sections starting at each heading with canonical alias.
+    
+    Only lines matching a canonical section alias (contact, experience, skills, etc.)
+    can start a new section. This prevents false positives like name/title lines.
     """
     sections: List[SchemaSection] = []
     rule_flags: List[str] = []
     seen_sections: Set[str] = set()
 
     current: Optional[SchemaSection] = None
-    current_line_ids: List[str] = []
 
     for line in lines:
-        # Decide if this line starts a new section
-        start_new = False
-
-        if line.line_class == "HEADING":
-            start_new = True
-        elif line.line_class != "PAGE_FURNITURE" and line.gap_before is not None:
-            # Wide gap → new section (if not already a heading)
+        # Check if this line matches a canonical section alias
+        text_l = line.text.strip().lower()
+        canonical = _ALIAS_TO_CANONICAL.get(text_l)
+        if not canonical:
+            for alias, canon in _ALIAS_TO_CANONICAL.items():
+                if text_l == alias or text_l.startswith(alias + " ") or text_l.startswith(alias + ":"):
+                    canonical = canon
+                    break
+        
+        is_section_header = canonical is not None
+        
+        # Also allow wide gap to start new section if we already have a section
+        # (for cases where heading detection missed an alias)
+        gap_start = False
+        if current is not None and line.line_class != "PAGE_FURNITURE" and line.gap_before is not None:
             line_pitch = 12.0  # default
             if line.gap_before > cfg.gap_ratio * line_pitch:
-                start_new = True
+                gap_start = True
+
+        start_new = is_section_header or gap_start
 
         if start_new:
             # Save previous section
             if current:
                 sections.append(current)
 
-            # Determine section name from heading line alias
-            text_l = line.text.strip().lower()
-            canonical = _ALIAS_TO_CANONICAL.get(text_l)
-            if not canonical:
-                for alias, canon in _ALIAS_TO_CANONICAL.items():
-                    if text_l == alias or text_l.startswith(alias + " ") or text_l.startswith(alias + ":"):
-                        canonical = canon
-                        break
-
-            if canonical:
+            if is_section_header:
                 # R2: Duplicate section
                 if canonical in seen_sections:
                     rule_flags.append(RULE_R2)
                 seen_sections.add(canonical)
                 section_name = canonical
             else:
-                section_name = text_l[:40]  # truncate unknown headings
+                # Gap-based section without alias - use generic name
+                section_name = "section_" + str(len(sections) + 1)
 
             current = SchemaSection(
                 name=section_name,
@@ -517,7 +542,7 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
                 start_line=0,
                 end_line=0,
                 heading_line_id=line.word_ids[0] if line.word_ids else None,
-                line_class=line.line_class,
+                line_class=line.line_class if is_section_header else "BODY",
             )
             # Attach word ids from heading line
             if line.word_ids:

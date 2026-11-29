@@ -150,10 +150,87 @@ def test_intake_not_a_pdf_rejected():
 
 # --- intake: suspicious PDF objects ---
 
+def _make_pdf_with_openaction() -> bytes:
+    """PDF with only /OpenAction (benign, standard PDF key)."""
+    import pymupdf
+    import io
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Hello", fontsize=12)
+    buf = io.BytesIO()
+    doc.save(buf, deflate=True)
+    doc.close()
+    pdf_bytes = buf.getvalue()
+    # Inject /OpenAction into the raw bytes (benign)
+    return pdf_bytes + b"\n/OpenAction << /SomeAction >>\n"
+
+
+def _make_pdf_with_javascript() -> bytes:
+    """PDF with /JavaScript (active content, should be blocked)."""
+    import pymupdf
+    import io
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Hello", fontsize=12)
+    buf = io.BytesIO()
+    doc.save(buf, deflate=True)
+    doc.close()
+    pdf_bytes = buf.getvalue()
+    # Inject /JavaScript into the raw bytes (active content)
+    return pdf_bytes + b"\n/JavaScript << /SomeJS >>\n"
+
+
+def test_intake_pdf_with_openaction_ready(monkeypatch):
+    """PDF with only /OpenAction (benign) → READY, finding recorded as Informational."""
+    # Ensure scan_enabled is True for this test (fixture isolation)
+    from app.config import config
+    monkeypatch.setattr(config, "scan_enabled", True)
+    
+    ctx = intake(_make_pdf_with_openaction(), "resume.pdf", "u1")
+    assert ctx.outcome == "READY"
+    assert ctx.file_type == "pdf"
+    # Should have Informational finding for /OpenAction (from raw pre-scan and YARA)
+    assert any(f.rule_id == "SUSPICIOUS_PDF_OBJECT:/OpenAction" for f in ctx.scan_findings)
+    assert any(f.severity == "Informational" for f in ctx.scan_findings)
+
+
 def test_intake_pdf_with_javascript_blocked():
-    ctx = intake(_make_pdf_with_js(), "resume.pdf", "u1")
+    """PDF with /JavaScript (active content) → BLOCKED with High severity."""
+    ctx = intake(_make_pdf_with_javascript(), "resume.pdf", "u1")
     assert ctx.outcome == "BLOCKED"
     assert "JavaScript" in ctx.reason
+    assert any(f.rule_id == "SUSPICIOUS_PDF_OBJECT:/JavaScript" for f in ctx.scan_findings)
+    assert any(f.severity == "High" for f in ctx.scan_findings)
+
+
+def test_intake_pdf_with_launch_blocked():
+    """PDF with /Launch (active content) → BLOCKED with High severity."""
+    pdf_bytes = b"%PDF-1.4\n/Launch << /SomeLaunch >>\n dummy pdf content"
+    ctx = intake(pdf_bytes, "resume.pdf", "u1")
+    assert ctx.outcome == "BLOCKED"
+    assert "Launch" in ctx.reason
+    assert any(f.rule_id == "SUSPICIOUS_PDF_OBJECT:/Launch" for f in ctx.scan_findings)
+    assert any(f.severity == "High" for f in ctx.scan_findings)
+
+
+def test_intake_pdf_with_embeddedfiles_blocked():
+    """PDF with /EmbeddedFiles (active content) → BLOCKED with High severity."""
+    pdf_bytes = b"%PDF-1.4\n/EmbeddedFiles << /SomeEmbedded >>\n dummy pdf content"
+    ctx = intake(pdf_bytes, "resume.pdf", "u1")
+    assert ctx.outcome == "BLOCKED"
+    assert "EmbeddedFiles" in ctx.reason
+    assert any(f.rule_id == "SUSPICIOUS_PDF_OBJECT:/EmbeddedFiles" for f in ctx.scan_findings)
+    assert any(f.severity == "High" for f in ctx.scan_findings)
+
+
+def test_intake_pdf_with_js_blocked():
+    """PDF with /JS (active content) → BLOCKED with High severity."""
+    pdf_bytes = b"%PDF-1.4\n/JS << /SomeJS >>\n dummy pdf content"
+    ctx = intake(pdf_bytes, "resume.pdf", "u1")
+    assert ctx.outcome == "BLOCKED"
+    assert "JS" in ctx.reason
+    assert any(f.rule_id == "SUSPICIOUS_PDF_OBJECT:/JS" for f in ctx.scan_findings)
+    assert any(f.severity == "High" for f in ctx.scan_findings)
 
 
 # --- intake: version_id and version_seq ---
@@ -194,7 +271,7 @@ def test_pipeline_rejected_intake_failed(clean_pdf_bytes, monkeypatch):
 
     monkeypatch.setattr(pl, "intake", fake_intake)
     out = pl.run_phase1(b"%PDF-1.4 dummy", "x.pdf", "u1")
-    assert out.verdict.status == "FAILED"
+    assert out.verdict.status == "QUARANTINE"
     assert "unsafe_filename" in out.verdict.reasons[0]
 
 

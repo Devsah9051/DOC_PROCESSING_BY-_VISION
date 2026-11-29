@@ -13,6 +13,8 @@ Core verification layer — text extraction, rule scanning, render/ghost-diff/co
 - Match text-layer words to OCR boxes
 - Injection scan
 - Compute verdict: CLEAN / REVIEW / QUARANTINE
+- Capped scoring: per-rule caps on findings prevent formatting-only rules from triggering QUARANTINE
+- Stage 3 sole tier authority: Stage 2 `verdict.status` feeds into `compute_suspicion()`; M2-M5 manipulation flags can lift CLEAN→REVIEW but never QUARANTINE alone
 - Compute block_hash per block (Section 4.2 hash chain)
 - Compute clean_artifact_sha256 = clean_hash of all block hashes
 - Word records carry typography (size, bold, color, font) for Stage 4 layout detection

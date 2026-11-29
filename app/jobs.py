@@ -4,12 +4,12 @@ import asyncio
 import hashlib
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from app.config import config
-from app.pipeline import run_phase1
+from app.pipeline import run_phase1_async
 
 
 @dataclass
@@ -169,9 +169,10 @@ def _extract_output(stage: str, task: str, result: dict) -> dict:
 
 
 class JobManager:
-    def __init__(self) -> None:
+    def __init__(self, process_pool: Optional[ProcessPoolExecutor] = None, thread_pool: Optional[ThreadPoolExecutor] = None) -> None:
         self.jobs: dict[str, Job] = {}
-        self._executor = ThreadPoolExecutor(max_workers=2)
+        self._process_pool = process_pool
+        self._thread_pool = thread_pool
         self._lock = asyncio.Lock()
 
     def create_job(self, filename: str, content_type: str, size: int, file_bytes: bytes) -> Job:
@@ -220,9 +221,10 @@ class JobManager:
                 await self._emit(job, stage, task, "pending")
 
         try:
-            loop = asyncio.get_event_loop()
-            output = await loop.run_in_executor(
-                self._executor, run_phase1, file_bytes, filename, upload_id
+            output = await run_phase1_async(
+                file_bytes, filename, upload_id,
+                process_pool=self._process_pool,
+                thread_pool=self._thread_pool,
             )
             result = output.model_dump()
             job.result = result
@@ -285,4 +287,11 @@ class JobManager:
                 break
 
 
-job_manager = JobManager()
+job_manager: "JobManager | None" = None
+
+
+def get_job_manager(process_pool: Optional[ProcessPoolExecutor] = None, thread_pool: Optional[ThreadPoolExecutor] = None) -> "JobManager":
+    global job_manager
+    if job_manager is None:
+        job_manager = JobManager(process_pool=process_pool, thread_pool=thread_pool)
+    return job_manager

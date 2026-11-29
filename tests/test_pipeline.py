@@ -41,7 +41,9 @@ def test_clean_pdf_is_clean(clean_pdf):
     out = _run(clean_pdf)
     assert out.verdict.status == "CLEAN", out.verdict.reasons
     assert out.tokens, "expected text-layer tokens"
-    assert any(t["text"] == "Jane Doe" for t in out.tokens)
+    # "Jane Doe" is now split into two tokens
+    assert any(t["text"] == "Jane" for t in out.tokens)
+    assert any(t["text"] == "Doe" for t in out.tokens)
     assert out.prev_hash
 
 
@@ -87,12 +89,12 @@ def test_cache_hit_returns_cached(clean_pdf):
 
 def test_corrupt_pdf_quarantined(corrupt_pdf):
     out = _run(corrupt_pdf)
-    assert out.verdict.status == "FAILED", out.verdict.reasons
+    assert out.verdict.status == "QUARANTINE", out.verdict.reasons
 
 
 def test_oversized_pdf_quarantined(oversized_pdf):
     out = _run(oversized_pdf)
-    assert out.verdict.status == "FAILED", out.verdict.reasons
+    assert out.verdict.status == "QUARANTINE", out.verdict.reasons
 
 
 def test_injection_visible_quarantined(injection_visible_pdf):
@@ -152,10 +154,12 @@ def test_output_has_versions_and_timings(clean_pdf):
 
 def test_docx_end_to_end():
     """DOCX file passes through Stage 1 (CDR extracts text), skips Stage 2 verify,
-    reaches Stage 4/5 with extracted text tokens."""
+    reaches Stage 4/5 with extracted text tokens. Non-PDF parity → REVIEW."""
     docx_bytes = _make_docx("Jane Doe Software Engineer")
     out = _run(docx_bytes, "resume.docx")
-    assert out.verdict.status == "CLEAN", out.verdict.reasons
+    # S1-4: Non-PDF parity — DOCX cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
+    assert out.verdict.status == "REVIEW", out.verdict.reasons
+    assert "NON_PDF_PARITY" in out.verdict.rules
     # Tokens should contain extracted text
     token_texts = " ".join(t["text"] for t in out.tokens)
     assert "Jane" in token_texts or "Doe" in token_texts or "Software" in token_texts
@@ -178,10 +182,12 @@ def test_javascript_pdf_quarantined(javascript_pdf):
 
 def test_text_end_to_end():
     """Plain text file passes through Stage 1, skips Stage 2 verify,
-    reaches Stage 4/5 with text tokens."""
+    reaches Stage 4/5 with text tokens. Non-PDF parity → REVIEW."""
     text_bytes = _make_text("John Smith Product Manager")
     out = _run(text_bytes, "resume.txt")
-    assert out.verdict.status == "CLEAN", out.verdict.reasons
+    # S1-4: Non-PDF parity — TXT cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
+    assert out.verdict.status == "REVIEW", out.verdict.reasons
+    assert "NON_PDF_PARITY" in out.verdict.rules
     token_texts = " ".join(t["text"] for t in out.tokens)
     assert "John" in token_texts or "Smith" in token_texts or "Product" in token_texts
     assert out.prev_hash

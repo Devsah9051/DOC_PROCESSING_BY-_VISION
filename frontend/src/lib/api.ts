@@ -1,4 +1,5 @@
 import type { JobResult, SubTaskEvent } from "@/types";
+import type { AuditEntry } from "@/components/AuditLog";
 
 const VITE_API_BASE = (import.meta.env.VITE_API_BASE || "http://localhost:8000").replace(
   /\/+$/,
@@ -39,6 +40,12 @@ export async function postUpload(file: File, uploadId?: string): Promise<{
 export async function getJobResult(jobId: string): Promise<JobResult> {
   const res = await fetch(join(VITE_API_BASE, `/jobs/${jobId}/result`));
   await okOrThrow(res, "Result fetch failed");
+  return res.json();
+}
+
+export async function getAuditLog(): Promise<{ entries: AuditEntry[]; chain_verified: boolean }> {
+  const res = await fetch(join(VITE_API_BASE, "/audit/log"));
+  await okOrThrow(res, "Audit log fetch failed");
   return res.json();
 }
 

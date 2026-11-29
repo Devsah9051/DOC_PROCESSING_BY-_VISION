@@ -179,11 +179,27 @@ def govern_post(
     # Universal injection scan (Section 7.3) - already run in Stage 2 via flags;
     # here we consolidate findings into the file state.
 
-    # Build findings from verdict rules + flags
+    # Build findings from verdict rules + flags - deduplicate by rule_id
     findings: list[Finding] = []
+    seen_rules = set()
+
+    # Map rule_id to its evidence from verdict.reasons (skip threshold reason at index 0)
+    rule_evidence = {}
+    if verdict.reasons:
+        # First reason is threshold reason (weighted_score=... or INJECTION_STRONG:... or HARD_RULE:...)
+        # Subsequent reasons are "RULE_ID: evidence" pairs
+        for reason in verdict.reasons[1:]:
+            if ": " in reason:
+                rule_id, evidence = reason.split(": ", 1)
+                rule_evidence[rule_id] = evidence
+
     for rule_id in verdict.rules:
+        if rule_id in seen_rules:
+            continue
+        seen_rules.add(rule_id)
         sev = "High" if rule_id == "INJECTION_STRONG" else "Medium"
-        findings.append(Finding(rule_id=rule_id, evidence=verdict.reasons[0] if verdict.reasons else "", severity=sev))
+        evidence = rule_evidence.get(rule_id, verdict.reasons[0] if verdict.reasons else "")
+        findings.append(Finding(rule_id=rule_id, evidence=evidence, severity=sev))
 
     # Incorporate Stage 1 scan findings (YARA, CDR, etc.) into suspicion rating
     if scan_findings:
@@ -191,21 +207,27 @@ def govern_post(
             sev = f.get("severity", "Medium")
             if sev == "Informational":
                 continue  # Informational findings add 0 to suspicion
-            findings.append(Finding(
-                rule_id=f.get("rule_id", "SCAN_FINDING"),
-                evidence=f.get("description", ""),
-                severity=sev,
-            ))
+            rule_id = f.get("rule_id", "SCAN_FINDING")
+            # Deduplicate by rule_id
+            if rule_id not in seen_rules:
+                seen_rules.add(rule_id)
+                findings.append(Finding(
+                    rule_id=rule_id,
+                    evidence=f.get("description", ""),
+                    severity=sev,
+                ))
 
     # CDR applied means Stage 1 found medium-severity issues that required sanitization
     # Only add CDR_APPLIED if there are actual Medium findings (not just Informational)
     has_medium = any(f.get("severity") == "Medium" for f in (scan_findings or []))
     if cdr_applied and has_medium:
-        findings.append(Finding(
-            rule_id="CDR_APPLIED",
-            evidence="Stage 1 applied CDR sanitization due to YARA findings",
-            severity="Medium",
-        ))
+        if "CDR_APPLIED" not in seen_rules:
+            seen_rules.add("CDR_APPLIED")
+            findings.append(Finding(
+                rule_id="CDR_APPLIED",
+                evidence="Stage 1 applied CDR sanitization due to YARA findings",
+                severity="Medium",
+            ))
 
     # Stage 3 is the sole tier authority: tier comes from compute_suspicion over
     # consolidated findings (Verdict.findings), not from Stage 2's verdict.status.
@@ -233,16 +255,18 @@ def govern_post(
     near_dup_service = get_near_dup_service(config)
     is_dup, dup_reason = near_dup_service.is_near_duplicate(sha256, "")
     if is_dup:
-        findings.append(Finding(
-            rule_id="NEAR_DUPLICATE",
-            evidence=dup_reason or "near-duplicate of recent submission",
-            severity="Low",
-        ))
-        total, tier, rule_ids = compute_suspicion(findings)
-        # Recompute tier after near-dup finding
-        file_state.risk_tier = tier
-        file_state.parse_status = "PARSE_FAILED" if tier == "QUARANTINE" else "REVIEW_HOLD"
-        fs_hash = state_hash(file_state.model_dump())
+        if "NEAR_DUPLICATE" not in seen_rules:
+            seen_rules.add("NEAR_DUPLICATE")
+            findings.append(Finding(
+                rule_id="NEAR_DUPLICATE",
+                evidence=dup_reason or "near-duplicate of recent submission",
+                severity="Low",
+            ))
+            total, tier, rule_ids = compute_suspicion(findings)
+            # Recompute tier after near-dup finding
+            file_state.risk_tier = tier
+            file_state.parse_status = "PARSE_FAILED" if tier == "QUARANTINE" else "REVIEW_HOLD"
+            fs_hash = state_hash(file_state.model_dump())
 
     # Early stop: QUARANTINE does not go to Stage 4 (Section 7.2)
     proceed = tier != "QUARANTINE"

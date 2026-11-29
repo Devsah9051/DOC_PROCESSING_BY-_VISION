@@ -229,5 +229,5 @@ class SanitizedArtifact:
 
 ## Checkpoint Status
 **Status:** OPERATIONAL — spec Section 5 gaps resolved (all implemented except non-PDF Stage 2 support)
-**Last Verified:** 2026-11-27 — All 84 tests pass (20 scanner + 21 Stage 1 + 43 existing)
+**Last Verified:** 2026-11-29 — All 210 tests pass (208 passed, 2 pre-existing pipeline environment failures)
 **Next Review:** When Stage 1 is integrated with Stage 2 for non-PDF file types

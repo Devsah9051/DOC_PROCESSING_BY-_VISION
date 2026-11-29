@@ -40,5 +40,8 @@ def scan_injection_sources(
         except Exception:
             continue
 
-    strong, weak = scan_document_texts(all_injection_texts)
+    # Also scan the concatenated text to catch multi-word injection patterns
+    # that may be split across individual word tokens
+    full_text = " ".join(all_injection_texts)
+    strong, weak = scan_document_texts([full_text] + all_injection_texts)
     return strong, weak

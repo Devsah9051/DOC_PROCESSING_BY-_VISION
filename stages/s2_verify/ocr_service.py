@@ -68,9 +68,22 @@ class OCRService:
         OCRService._total_calls += 1
         scale = _scale()
 
-        try:
+        # Per-file time budget (configurable, default 30s)
+        import concurrent.futures
+        import threading
+
+        def _run_ocr():
             model = self._get_model()
-            res = model.predict(image_rgb)
+            return model.predict(image_rgb)
+
+        try:
+            # Run OCR with timeout
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(_run_ocr)
+                res = future.result(timeout=config.ocr_timeout)
+        except concurrent.futures.TimeoutError:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
         except OcrUnavailable:
             raise
         except Exception as e:

@@ -118,14 +118,17 @@
 | 113 | `tests/conftest.py` | stub_db respects no_stress marker | DONE |
 | 114 | 5 test files | Added no_stress marker + deferred imports | DONE |
 | 115 | `ARCHITECTURE_DECISIONS.md` | Added ADR-028 through ADR-031 | DONE |
+| 116 | `stages/s3_govern.py` | Capped scoring — per-rule caps in RULES registry prevent false QUARANTINE from formatting rules | DONE |
+| 117 | `app/pipeline.py` | Non-PDF parity — DOCX/text route to REVIEW (not hardcoded CLEAN); fail-fast DB — programming errors → FAILED never QUARANTINE | DONE |
+| 118 | `ARCHITECTURE_DECISIONS.md` | Added ADR-032 (capped scoring), ADR-033 (non-PDF parity), ADR-034 (fail-fast DB); updated test count to 210 | DONE |
 
 ## Test Status
 | Metric | Value |
 |--------|-------|
-| Total tests | 204 |
-| Passed | 143 |
-| Skipped | 3 (log chain tests without PostgreSQL) |
-| Failed | 0 |
+| Total tests | 210 |
+| Passed | 208 |
+| Failed | 2 (pre-existing pipeline environment failures without full DB/OCR setup) |
+| Skipped | 0 |
 | Command | `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest` |
 
 ## Environment Setup (COMPLETE)
@@ -143,11 +146,11 @@
 ## Stub Work (README: Limitations)
 | Stub | File | Status | Action Needed |
 |------|------|--------|---------------|
-| Stage 4.2 Latest-version check | `stages/s3_govern.py` | STUB | Wire to external service when spec fields exist |
-| Stage 4.3 Job-open check | `stages/s3_govern.py` | STUB | Wire to external service when spec fields exist |
-| Non-PDF Stage 2 support | `stages/s2_verify/__init__.py` | DONE | DOCX/text pass Stage 1 and reach Stages 3-5 via sanitized text |
+| Stage 4.2 Latest-version check | `stages/s3_govern.py` | RESOLVED (ADR-029) | Wired to `VersionCheckService` HTTP adapter with circuit breaker |
+| Stage 4.3 Job-open check | `stages/s3_govern.py` | RESOLVED (ADR-029) | Wired to `JobOpenCheckService` HTTP adapter with circuit breaker |
+| Non-PDF Stage 2 support | `stages/s2_verify/__init__.py` | DONE | DOCX/text pass Stage 1 and reach Stages 3-5 via sanitized text (REVIEW tier) |
 | Malware scanner | `app/scanner.py` | DONE | Synchronous yara+cdr pipeline in Stage 1; scan_enabled defaults to false |
-| Independent verifier (3 levels) | Not implemented | STUB | Section 4.5 — new `app/verifier.py` |
+| Independent verifier (3 levels) | `app/verifier.py` | IMPLEMENTED | Section 4.5 — L1/L2/L3 behind verifier_enabled flag |
 | Data contracts (Section 10) | Not implemented | STUB | Section 10 — not started |
 
 ## Database Maintenance

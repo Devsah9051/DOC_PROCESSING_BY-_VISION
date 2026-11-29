@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.config import config
 from app.db import create_pool, pool
-from app.jobs import job_manager
+from app.jobs import get_job_manager
 from app.log import get_log_chain, verify_chain
 from app.observability import setup_logging, metrics_response, get_correlation_id, set_correlation_id
 from app.circuit_breaker import all_breakers
@@ -29,6 +29,8 @@ async def lifespan(app: FastAPI):
     create_pool()
     _executor = ProcessPoolExecutor(max_workers=config.max_concurrent_pages)
     _thread_pool = ThreadPoolExecutor(max_workers=config.max_concurrent_pages)
+    # Initialize job manager with executors
+    get_job_manager(process_pool=_executor, thread_pool=_thread_pool)
     try:
         from stages.s2_verify.ocr_service import get_ocr_service
         get_ocr_service().warm_up()
@@ -45,7 +47,7 @@ app = FastAPI(title="EGCA Phase 1", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:5174", "http://127.0.0.1:5174"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -107,19 +109,19 @@ async def upload(upload_id: Optional[str] = Form(None), file: UploadFile = File(
 
         upload_id = str(uuid.uuid4())
 
-    job = job_manager.create_job(filename, file.content_type or "application/octet-stream", len(file_bytes), file_bytes)
-    asyncio.create_task(job_manager.run_pipeline(job, file_bytes, filename, upload_id))
+    job = get_job_manager().create_job(filename, file.content_type or "application/octet-stream", len(file_bytes), file_bytes)
+    asyncio.create_task(get_job_manager().run_pipeline(job, file_bytes, filename, upload_id))
     return JSONResponse(content={"job_id": job.job_id, "upload_id": upload_id, "status": "pending"})
 
 
 @app.get("/jobs/{job_id}/events")
 async def job_events(job_id: str):
     """SSE stream of per-sub-task events for a job."""
-    job = job_manager.get_job(job_id)
+    job = get_job_manager().get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="job not found")
     return StreamingResponse(
-        job_manager.event_stream(job),
+        get_job_manager().event_stream(job),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -132,7 +134,7 @@ async def job_events(job_id: str):
 @app.get("/jobs/{job_id}/result")
 async def job_result(job_id: str):
     """Return the final Phase1Output for a completed job."""
-    job = job_manager.get_job(job_id)
+    job = get_job_manager().get_job(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="job not found")
     if job.status == "error":

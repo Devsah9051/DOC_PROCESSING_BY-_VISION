@@ -341,7 +341,11 @@ def test_r4_out_of_order_sections():
 
 
 def test_r5_unknown_section():
-    """Section not in canonical alias list should trigger R5."""
+    """Section not in canonical alias list should NOT create a section (R5 not triggered).
+    
+    Unknown headings are not treated as sections; content flows to previous section
+    or is ignored. This prevents false R5 flags on normal resume content like names.
+    """
     text = "Hobbies\nReading, hiking\n"
     records = [
         _wr("w1", "Hobbies", [72, 100, 130, 116]),
@@ -349,7 +353,10 @@ def test_r5_unknown_section():
         _wr("w3", "hiking", [135, 120, 180, 136]),
     ]
     result = extract_structure(text, records, track="resume")
-    assert "R5_UNKNOWN_SECTION" in result.rule_flags, result.rule_flags
+    # Unknown headings don't create sections, so R5 is not triggered
+    assert "R5_UNKNOWN_SECTION" not in result.rule_flags
+    # No sections created because no canonical alias found
+    assert len(result.sections) == 0
 
 
 def test_r6_invalid_email_format():

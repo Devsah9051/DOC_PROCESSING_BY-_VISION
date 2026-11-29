@@ -13,7 +13,7 @@ max_zip_entries: 10000
 max_pdf_objects: 100000
 
 # malware scanner
-scan_enabled: false
+scan_enabled: true
 scan_engine: "yara+cdr"
 scan_poll_interval: 5  # DEPRECATED: scanner runs synchronously in Stage 1
 scan_max_attempts: 5   # DEPRECATED: scanner runs synchronously in Stage 1
@@ -73,7 +73,7 @@ injection:
     - "file://"
 
 # Stage 4 structure layout (Section 8)
-structure_layout_enabled: false
+structure_layout_enabled: true
 heading_size_ratio: 1.2
 gap_ratio: 1.5
 structure_proposer_enabled: false
@@ -85,7 +85,7 @@ negative_pairs:
   - [c, csharp]
 
 # Independent verifier (Section 4.5)
-verifier_enabled: false
+verifier_enabled: true
 
 # Async pipeline (ADR-028)
 max_concurrent_pages: 4

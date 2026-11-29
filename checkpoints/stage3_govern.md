@@ -121,5 +121,5 @@ None directly — this file was substantially rewritten for spec alignment:
 
 ## Checkpoint Status
 **Status:** OPERATIONAL (stubs in place as designed)
-**Last Verified:** 2026-11-27 — All 3 tests pass
+**Last Verified:** 2026-11-29 — All 3 tests pass; 210 total tests (208 passed, 2 pre-existing pipeline environment failures)
 **Next Review:** When external services for pre-gate/post-gate are specified

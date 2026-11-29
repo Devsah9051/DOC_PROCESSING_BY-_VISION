@@ -2,6 +2,7 @@ import { ChevronRight, ChevronDown, Play } from "lucide-react";
 import type { StageState } from "@/types";
 import { STAGE_LABELS } from "@/types";
 import { SubTaskRow } from "@/components/SubTaskRow";
+import { ProgressBar } from "@/components/ProgressBar";
 
 interface StageRowProps {
   stage: string;
@@ -18,31 +19,41 @@ export function StageRow({ stage, stageState, expanded, onToggleStage, onToggleT
   const doneCount = taskKeys.filter((k) => tasks[k].status === "done").length;
   const failedCount = taskKeys.filter((k) => tasks[k].status === "failed").length;
   const runningCount = taskKeys.filter((k) => tasks[k].status === "running").length;
+  const completedCount = doneCount + failedCount;
+  const stageProgress = taskKeys.length > 0 ? (completedCount / taskKeys.length) * 100 : 0;
 
   const stageStatus = failedCount > 0 ? "failed" : runningCount > 0 ? "running" : doneCount === taskKeys.length && taskKeys.length > 0 ? "done" : "pending";
   const statusColorCls = statusColor(stageStatus);
 
   return (
-    <div className="stage-row rounded-xl border border-ink-100 bg-white overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-3 border-b border-ink-50 cursor-pointer bg-ink-50" onClick={onToggleStage}>
-        <div className="flex items-center gap-3">
-          <button onClick={(e) => { e.stopPropagation(); onToggleStage(); }} className="p-1 text-ink-400 hover:text-ink-600">
-            {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-          </button>
-          <div className="w-7 flex-shrink-0">
-            <Play className="w-4 h-4 text-brand-600" />
-          </div>
-        <div className="min-w-0">
-          <div className="text-sm font-semibold text-ink-900 truncate">{STAGE_LABELS[stage] ?? stage}</div>
-          <div className="text-xs text-ink-500">{doneCount}/{taskKeys.length} tasks</div>
+    <div className="stage-row min-w-0 shrink-0 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-sm">
+      <button
+        type="button"
+        className="flex w-full min-w-0 items-center gap-3 bg-ink-50/80 px-3 py-3 text-left transition-colors hover:bg-brand-50/60 sm:px-4"
+        onClick={onToggleStage}
+        aria-expanded={expanded}
+      >
+        {expanded ? (
+          <ChevronDown className="h-4 w-4 shrink-0 text-ink-400" />
+        ) : (
+          <ChevronRight className="h-4 w-4 shrink-0 text-ink-400" />
+        )}
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand-100">
+          <Play className="h-4 w-4 text-brand-700" />
         </div>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-ink-900">{STAGE_LABELS[stage] ?? stage}</div>
+          <div className="text-xs text-ink-500">{completedCount}/{taskKeys.length} tasks complete</div>
         </div>
-        <div className={`text-[10px] font-bold uppercase tracking-wider ${statusColorCls}`}>
+        <span className={`shrink-0 rounded-full border px-2 py-1 text-[9px] font-bold uppercase tracking-wide ${statusColorCls}`}>
           {stageStatus}
-        </div>
+        </span>
+      </button>
+      <div className="px-3 pt-3 sm:px-4">
+        <ProgressBar value={stageProgress} label={`${STAGE_LABELS[stage] ?? stage} stage progress`} className="h-1.5" />
       </div>
       {expanded && (
-        <div className="divide-y divide-ink-50">
+        <div className="divide-y divide-ink-50 px-2 pb-2 pt-1 sm:px-3">
           {taskKeys.map((task) => {
             const state = tasks[task];
             const isExpanded = expandedTasks[task] === true;

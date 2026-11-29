@@ -134,15 +134,37 @@ def get_version(owner: str, job: str | None, track: str) -> Optional[tuple[str, 
             return (row[0], row[1]) if row else None
 
 
+def get_version_by_sha256(sha256: str, track: str) -> Optional[tuple[str, int]]:
+    """Return (version_id, version_seq) if a version already exists for (sha256, track)."""
+    with pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT version_id, version_seq FROM version_registry "
+                "WHERE sha256=%s AND track=%s "
+                "ORDER BY version_seq DESC LIMIT 1",
+                (sha256, track),
+            )
+            row = cur.fetchone()
+            return (row[0], row[1]) if row else None
+
+
 def register_version(owner: str, job: str | None, track: str, version_seq: int, outcome: str, sha256: str | None = None) -> bool:
-    """Compare-and-swap register a new version. Returns True if we won the CAS."""
+    """Compare-and-swap register a new version. Returns True if we won the CAS.
+
+    Handles two unique constraints:
+    1. (owner, job, track) - one version per upload session
+    2. (sha256, track) - one version per file content per track
+
+    Uses ON CONFLICT on the more restrictive (sha256, track) constraint
+    which also covers the (owner, job, track) case when same owner re-uploads.
+    """
     version_id = f"{(sha256 or owner)[:16]}:v{version_seq}"
     with pool().connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO version_registry (version_id, sha256, track, job, version_seq, owner, outcome) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT (owner, job, track) DO NOTHING "
+                "ON CONFLICT (sha256, track) DO NOTHING "
                 "RETURNING version_id",
                 (version_id, sha256, track, job, version_seq, owner, outcome),
             )

@@ -40,10 +40,10 @@ rule pdf_javascript_high {
         any of them
 }
 
-rule pdf_openaction_high {
+rule pdf_openaction_informational {
     meta:
-        description = "Detects PDF OpenAction (High - quarantine)"
-        severity = "High"
+        description = "Detects PDF OpenAction (Informational - scan only)"
+        severity = "Informational"
     strings:
         $openaction = /\/OpenAction\s*/
     condition:

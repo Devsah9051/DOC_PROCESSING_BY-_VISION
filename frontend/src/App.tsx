@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState } from "react";
+import { useEffect, useRef, useCallback } from "react";
 import { useJobStore } from "@/store/useJobStore";
 import { EmptyState, ErrorState } from "@/components/EmptyState";
 import { FileCard } from "@/components/FileCard";
@@ -7,11 +7,13 @@ import { ResultView } from "@/components/ResultView";
 import { postUpload, getJobResult, getHealth } from "@/lib/api";
 import { openSSE } from "@/lib/sse";
 import type { SubTaskEvent } from "@/types";
+import { CheckCircle2 } from "lucide-react";
 
 export default function App() {
   const phase = useJobStore((s) => s.phase);
   const jobId = useJobStore((s) => s.jobId);
-  const fileCard = useJobStore((s) => s.fileCard);
+  const result = useJobStore((s) => s.result);
+  const stages = useJobStore((s) => s.stages);
   const error = useJobStore((s) => s.error);
   const setPhase = useJobStore((s) => s.setPhase);
   const setJob = useJobStore((s) => s.setJob);
@@ -21,19 +23,11 @@ export default function App() {
   const setConnected = useJobStore((s) => s.setConnected);
   const reset = useJobStore((s) => s.reset);
 
-  const [backendHealth, setBackendHealth] = useState<"unknown" | "ok" | "down">("unknown");
   const esRef = useRef<(() => void) | null>(null);
 
-  // Startup health check — show banner if backend is unreachable
+  // Keep the startup health check without adding UI panels to the idle phase.
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const ok = await getHealth();
-      if (!cancelled) setBackendHealth(ok ? "ok" : "down");
-    })();
-    return () => {
-      cancelled = true;
-    };
+    void getHealth();
   }, []);
 
   const handleFile = useCallback(
@@ -63,13 +57,6 @@ export default function App() {
       jobId,
       (event: SubTaskEvent) => {
         applyEvent(event);
-        // Backend sets sha256 on intake events; capture it for the file card
-        if (event.stage === "intake" && event.task === "sha256" && event.output?.sha256) {
-          const fc = fileCard;
-          if (fc) {
-            setJob(jobId, jobId, { ...fc, sha256: event.output.sha256 });
-          }
-        }
         // When seal done, fetch the final result
         if (event.stage === "normalise" && event.task === "seal" && event.status === "done") {
           fetchResult();
@@ -84,7 +71,7 @@ export default function App() {
       esRef.current?.();
       esRef.current = null;
     };
-  }, [phase, jobId, applyEvent, setJob, fileCard, jobId]);
+  }, [phase, jobId, applyEvent, setConnected]);
 
   const fetchResult = useCallback(async () => {
     try {
@@ -102,68 +89,93 @@ export default function App() {
   }, [reset, setPhase]);
 
   if (phase === "error") {
-    return <ErrorState reason={error ?? "Unknown error"} onRetry={handleRetry} />;
+    const failedStage = Object.values(stages).find((stage) =>
+      Object.values(stage.tasks).some((task) => task.status === "failed")
+    );
+    return (
+      <ErrorState
+        reason={error ?? "Unknown error"}
+        stage={failedStage?.label ?? (jobId ? "Result retrieval" : "Upload")}
+        onRetry={handleRetry}
+      />
+    );
   }
 
   if (phase === "complete") {
     return (
-      <div className="min-h-dvh flex flex-col bg-ink-50 overflow-x-hidden">
-        <header className="border-b border-ink-200 bg-white px-4 py-4 sm:px-6">
-          <h1 className="text-lg font-semibold text-ink-900">EGCA Phase 1 — Document Pipeline</h1>
-          <p className="text-xs text-ink-500">Results · Job {jobId?.slice(0, 8)}</p>
-        </header>
-        <div className="flex-1 overflow-hidden flex flex-col md:flex-row">
-          <aside className="w-full md:w-80 border-b-0 md:border-b md:border-r border-ink-200 bg-white flex flex-col">
-            <FileCard />
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
-              <ResultView />
+      <div className="min-h-dvh flex flex-col overflow-x-hidden bg-ink-50">
+        <header className="flex flex-col gap-3 border-b border-ink-200 bg-white px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-700 text-xs font-bold tracking-wide text-white shadow-sm">
+              EG
             </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-brand-700">Document intelligence</p>
+              <h1 className="break-words text-base font-semibold text-ink-900 sm:text-lg">EGCA Phase 1 — Document Pipeline</h1>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Complete
+            </span>
+            <span className="rounded-full border border-ink-200 bg-ink-50 px-3 py-1.5 font-mono text-[10px] text-ink-600">
+              Job {jobId?.slice(0, 8) ?? "—"}
+            </span>
+          </div>
+        </header>
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+          <aside className="w-full md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-ink-200 bg-white">
+            <FileCard />
           </aside>
-          <main className="flex-1 min-h-0 overflow-y-auto bg-white p-4 sm:p-6">
-            <ResultView />
+          <main className="flex-1 min-w-0 overflow-y-auto bg-ink-50 p-4 sm:p-6">
+            <div className="mx-auto w-full max-w-7xl space-y-5">
+              <StageTracker collapsed />
+              {result ? (
+                <ResultView />
+              ) : (
+                <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                  The job completed without returning a result.{" "}
+                  <button type="button" onClick={handleRetry} className="font-semibold underline">
+                    Retry
+                  </button>
+                </div>
+              )}
+            </div>
           </main>
         </div>
       </div>
     );
   }
 
-  // IDLE or processing
-  return (
-    <div className="min-h-dvh flex flex-col bg-white overflow-x-hidden">
-      {backendHealth === "down" && (
-        <div className="bg-rose-50 border border-rose-200 px-4 py-2 flex items-center gap-3">
-          <span className="text-rose-700 text-sm font-medium">Backend unreachable</span>
-          <span className="text-rose-600 text-xs">
-            Ensure the backend is running on port 8000 (or set VITE_API_BASE). Upload will fail until it's up.
-          </span>
-        </div>
-      )}
-      {phase === "idle" ? (
+  if (phase === "idle") {
+    return (
+      <div className="min-h-dvh flex flex-col overflow-x-hidden bg-white">
         <EmptyState onFile={handleFile} />
-      ) : (
-        // PROCESSING: left file card + right tracker (desktop), stacked (mobile)
-        <div className="flex-1 overflow-hidden flex flex-col md:flex-row">
-          <aside className="w-full md:w-80 shrink-0 border-b-0 md:border-b md:border-r border-ink-200 bg-white flex flex-col">
-            <div className="p-4 sm:p-6 border-b border-ink-100">
-              <h2 className="text-sm font-semibold text-ink-900">Upload</h2>
-              <p className="text-xs text-ink-500 mt-1">Processing…</p>
-            </div>
-            <FileCard />
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
-              <div className="text-xs text-ink-400 text-center mb-4">
-                Sub-tasks stream live on the right
-              </div>
-            </div>
-          </aside>
-          <main className="flex-1 min-h-0 overflow-y-auto bg-ink-50 p-4 sm:p-6">
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-dvh flex flex-col overflow-x-hidden bg-white">
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+        <aside className="w-full md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-ink-200 bg-white">
+          <div className="border-b border-ink-100 p-4 sm:p-6">
+            <h2 className="text-sm font-semibold text-ink-900">Upload</h2>
+            <p className="mt-1 text-xs text-ink-500">Processing…</p>
+          </div>
+          <FileCard />
+        </aside>
+        <main className="flex-1 min-w-0 overflow-y-auto bg-ink-50 p-4 sm:p-6">
+          <div className="mx-auto w-full max-w-5xl">
             <header className="mb-4 sm:mb-6">
               <h2 className="text-lg font-semibold text-ink-900">Live stage tracker</h2>
-              <p className="text-xs text-ink-500 mt-1">Pending → Running → Done/Failed · per-sub-task ms</p>
+              <p className="mt-1 text-xs text-ink-500">Pending → Running → Done/Failed · per-sub-task ms</p>
             </header>
-            <StageTracker collapsed={false} />
-          </main>
-        </div>
-      )}
+            <StageTracker />
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

@@ -51,7 +51,15 @@ export const useJobStore = create<JobStore>((set, get) => ({
       started_at: event.started_at ?? undefined,
       ended_at: event.ended_at ?? undefined,
     };
-    set({ stages: { ...stages, [event.stage]: next } });
+    const currentFileCard = get().fileCard;
+    const fileCard =
+      currentFileCard &&
+      event.stage === "intake" &&
+      event.task === "sha256" &&
+      event.output?.sha256
+        ? { ...currentFileCard, sha256: event.output.sha256 }
+        : currentFileCard;
+    set({ stages: { ...stages, [event.stage]: next }, fileCard });
   },
 
   setResult: (result) => set({ phase: "complete", result, connected: false }),

@@ -12,7 +12,7 @@ from typing import Optional
 import pymupdf
 
 from app.config import config
-from app.db import cache_get, get_version, register_version, scan_result_insert_full
+from app.db import cache_get, get_version, get_version_by_sha256, register_version, cache_insert, scan_result_insert_full
 from app.scanner import scan_file, SanitizedArtifact, ScanFinding, magic_byte_check
 
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -177,7 +177,13 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
                 reason="not_a_pdf",
             )
         # Raw-byte scan for suspicious PDF objects
-        for pattern in (b"/JS", b"/JavaScript", b"/EmbeddedFiles", b"/Launch", b"/OpenAction"):
+        # High-severity (always block): /JS, /JavaScript, /Launch, /EmbeddedFiles
+        # Informational (audit only, do not block): /OpenAction (benign standard PDF key)
+        high_severity_patterns = (b"/JS", b"/JavaScript", b"/Launch", b"/EmbeddedFiles")
+        informational_patterns = (b"/OpenAction",)
+
+        # Check high-severity patterns first — any match → BLOCKED
+        for pattern in high_severity_patterns:
             if pattern in file_bytes:
                 pattern_name = pattern.decode("utf-8", errors="replace")
                 raw_findings.append(ScanFinding(
@@ -195,6 +201,19 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
                     reason=f"suspicious_pdf_object:{pattern_name}",
                     scan_findings=raw_findings,
                 )
+
+        # Check informational patterns — record finding but continue processing
+        for pattern in informational_patterns:
+            if pattern in file_bytes:
+                pattern_name = pattern.decode("utf-8", errors="replace")
+                raw_findings.append(ScanFinding(
+                    rule_id=f"SUSPICIOUS_PDF_OBJECT:{pattern_name}",
+                    stage="magic",
+                    scan_layer="raw",
+                    severity="Informational",
+                    description=f"Informational PDF object detected: {pattern_name}",
+                    matched_strings=[pattern_name],
+                ))
 
     # ZIP bomb check (DOCX is a ZIP) — always runs, independent of scan_enabled
     if file_type == "docx":
@@ -409,16 +428,22 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         try:
             registered = register_version(upload_id, job, track, version_seq, "READY", sha256=sha)
             if not registered:
-                existing = get_version(upload_id, job, track)
+                # Check if the conflict was on (sha256, track) - same file, different upload
+                existing = get_version_by_sha256(sha, track)
                 if existing is not None:
                     version_id, version_seq = existing
                 else:
-                    return IntakeContext(
-                        outcome="EXPIRED", sha256=sha, size_bytes=size_bytes, filename=filename,
-                        file_type=file_type, track=track, job=job,
-                        version_id="", version_seq=0, uploaded_at=uploaded_at,
-                        reason="version_register_failed",
-                    )
+                    # Fallback to owner-based lookup (should not happen with sha256 constraint)
+                    existing = get_version(upload_id, job, track)
+                    if existing is not None:
+                        version_id, version_seq = existing
+                    else:
+                        return IntakeContext(
+                            outcome="EXPIRED", sha256=sha, size_bytes=size_bytes, filename=filename,
+                            file_type=file_type, track=track, job=job,
+                            version_id="", version_seq=0, uploaded_at=uploaded_at,
+                            reason="version_register_failed",
+                        )
         except Exception:
             return IntakeContext(
                 outcome="EXPIRED", sha256=sha, size_bytes=size_bytes, filename=filename,
@@ -428,6 +453,8 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
             )
 
     if artifact is not None:
+        # Combine raw pre-scan findings with scanner findings
+        all_findings = raw_findings + scan_findings
         return IntakeContext(
             outcome="READY", sha256=sha, size_bytes=size_bytes, filename=filename,
             file_type=file_type, track=track, job=job,
@@ -435,7 +462,7 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
             page_count=page_count, encrypted=encrypted,
             cache_hit=False, cached_output=None, doc=doc,
             sanitized_artifact=artifact,
-            scan_findings=scan_findings,
+            scan_findings=all_findings,
         )
 
     # scan_enabled=False → clean passthrough, no CDR, no findings

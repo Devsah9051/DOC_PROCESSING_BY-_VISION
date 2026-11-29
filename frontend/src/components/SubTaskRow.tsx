@@ -2,8 +2,9 @@ import {
   FileText, Ruler, Shield, Hash, Database, AlertTriangle, GitBranch, Scale,
   Eye, Contrast, Scan, Link, Zap, Flag, LogIn, Percent, ShieldCheck,
   ClipboardList, Layers, List, Calendar, Tag, Code, Link2, Wand, User, Share,
-  Settings,   Key, Save, ChevronRight, ChevronDown, Archive,
-} from "lucide-react";import type { SubTaskState } from "@/types";
+  Settings, Key, Save, ChevronRight, ChevronDown,
+} from "lucide-react";
+import type { SubTaskState } from "@/types";
 import { TASK_LABELS } from "@/types";
 import { formatMs, statusColor } from "@/utils/format";
 
@@ -57,34 +58,42 @@ export function SubTaskRow({ task, state, expanded, onToggle }: SubTaskRowProps)
 
   const Icon = ICONS[task] || FileText;
   const output = state.output;
-  const hasOutput = output && Object.keys(output).length > 0;
+  const hasOutput = output != null && Object.keys(output).length > 0;
 
   return (
-    <div className={`subtask-row flex items-center gap-3 px-3 py-2.5 rounded-lg border border-transparent ${statusColorCls}`}>
-      <button onClick={onToggle} className="p-1 text-ink-400 hover:text-ink-600">
-        {expanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-      </button>
-      <div className="w-8 flex-shrink-0">
-        <Icon className="text-ink-400" />
-      </div>
-      <div className="flex-1 min-w-0">
-        <div className="text-xs font-medium text-ink-900 truncate" title={TASK_LABELS[task] ?? task}>
-          {TASK_LABELS[task] ?? task}
-        </div>
-        <div className="flex items-center gap-2">
-          <span className={`text-[10px] font-bold uppercase tracking-wider ${statusColorCls}`}>
-            {state.status}
-          </span>
-          {state.ms != null && <span className="text-[10px] text-ink-400">{formatMs(state.ms)}</span>}
-        </div>
-      </div>
-      <div className="flex items-center gap-1">
-        {expanded && hasOutput && (
-          <button className="p-1.5 text-ink-400 hover:text-ink-600" title="View output">
-            <Archive className="w-3 h-3" />
-          </button>
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={onToggle}
+        className={`subtask-row flex w-full min-w-0 items-center gap-2 rounded-lg border border-transparent px-2 py-2 text-left sm:gap-3 sm:px-3 ${statusColorCls}`}
+        aria-expanded={expanded}
+        aria-label={`${expanded ? "Collapse" : "Expand"} ${TASK_LABELS[task] ?? task}`}
+      >
+        {expanded ? (
+          <ChevronDown className="h-4 w-4 shrink-0 text-ink-400" />
+        ) : (
+          <ChevronRight className="h-4 w-4 shrink-0 text-ink-400" />
         )}
-      </div>
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/80">
+          <Icon className="h-4 w-4 text-ink-500" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-medium text-ink-900" title={TASK_LABELS[task] ?? task}>
+            {TASK_LABELS[task] ?? task}
+          </span>
+          <span className="mt-0.5 flex flex-wrap items-center gap-2">
+            <span className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide ${statusColorCls}`}>
+              {state.status}
+            </span>
+            {state.ms != null && <span className="text-[10px] text-ink-500">{formatMs(state.ms)}</span>}
+          </span>
+        </span>
+      </button>
+      {expanded && hasOutput && (
+        <pre className="mx-2 mb-2 max-h-48 max-w-full overflow-auto whitespace-pre-wrap break-words rounded-lg border border-ink-800 bg-ink-900 p-3 font-mono text-[10px] text-ink-100 sm:mx-3">
+          {JSON.stringify(output, null, 2)}
+        </pre>
+      )}
     </div>
   );
 }

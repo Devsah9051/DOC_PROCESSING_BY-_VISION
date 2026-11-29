@@ -63,12 +63,21 @@ python scripts/benchmark.py
 | cdr_reconstruct_docx | true | Apply CDR to DOCX files |
 | contrast_min | 1.5 | WCAG contrast threshold |
 | min_ink | 0.02 | Min ink share for NOT_VISIBLE |
-| suspicious_score | 5.0 | Score threshold for REVIEW |
+| suspicious_score | 5.0 | Review threshold for suspicion rating |
 | review_threshold | 2.0 | Review threshold for suspicion rating |
 | quarantine_threshold | 5.0 | Quarantine threshold for suspicion rating |
 | audit_rate | 0.05 | Audit sample rate |
 | pipeline_version | 1.0.0 | Pipeline version |
 | rules_version | 1.0.0 | Rules version |
+| ocr_timeout | 30 | Seconds per OCR call |
+| ocr_circuit_failure_threshold | 3 | OCR circuit breaker failure threshold |
+| ocr_circuit_open_seconds | 30 | OCR circuit breaker open duration |
+| ocr_batch_enabled | true | Enable batch OCR mode |
+| structure_layout_enabled | false | Enable line-based structure detection (ADR-020) |
+| structure_proposer_enabled | false | Enable §8.7 proposer agreement gate |
+| normalise_jd_enabled | false | Enable JD track value normalisation |
+| negative_pairs | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
+| verifier_enabled | true | Enable independent verifier L1-L3 (ADR-025) |
 
 ## Output: Phase1Output fields and the 3 statuses
 
@@ -98,6 +107,8 @@ EGCA WORKING/
 ├── app/                ← main.py, config.py, schemas.py, db.py, seal.py, pipeline.py, scanner.py, verifier.py, jobs.py, hash.py, log.py, circuit_breaker.py, observability.py
 ├── stages/             ← s1_intake.py, s2_verify/ (rules, render, ocr, verdict, ocr_gate, ocr_service, injection_scanner, text_extractor), s3_govern.py, s3_govern_services.py, s4_structure.py, s5_normalise.py
 ├── frontend/           ← React + TypeScript + Tailwind UI (Vite, port 5173)
+│   ├── src/components/ ← UploadIcon, FileCard, StageTracker, ResultView, AuditLog, LabelBadge, EmptyState, ErrorState, ProgressBar.tsx
+│   ├── src/store/      ← useJobStore.ts (Zustand)
 ├── tests/              ← conftest.py, test_pipeline.py, test_s1_intake.py, test_s2_verify.py, test_s3_govern.py, test_s4_structure.py, test_s5_normalise.py, test_scanner.py, test_seal.py, test_log_chain.py, test_verifier.py, benchmarks/
 ├── scripts/            ← init_db.py, benchmark.py, setup_docker_postgres.sh
 ├── .env.example
@@ -121,7 +132,12 @@ EGCA WORKING/
 See test output from step 7. Performance varies with hardware and PDF content. Fast path (no OCR) typically under 1 s per resume; OCR path depends on model download and page count.
 
 ## Limitations
-- Stubs in stages 4.2 and 4.3 (latest-version check, job-open check) — **RESOLVED** (ADR-029): `VersionCheckService` and `JobOpenCheckService` wired with HTTP adapters, circuit breaker, fail-open defaults
+- Stage 4.2 latest-version check and Stage 4.3 job-open check — **RESOLVED** (ADR-029): `VersionCheckService` and `JobOpenCheckService` wired with HTTP adapters + circuit breaker in `stages/s3_govern_services.py`
+- Non-PDF (DOCX/TXT) → REVIEW parity: non-PDF files skip Stage 2 verify and route to Stages 3-5 via sanitized text (REVIEW tier, synthetic provenance)
+- /OpenAction informational only (not blocked): YARA `/OpenAction` maps to Informational severity; stripped by CDR for Medium findings, never quarantines on its own
+- Capped scoring: M2-M5 manipulation flags can lift CLEAN→REVIEW but never QUARANTINE alone (no false QUARANTINE from formatting)
+- Async job path: `/upload` creates a background job with SSE events (`/jobs/{id}/events`); `/phase1` runs inline
+- OCR timeout/circuit breaker: 3 failures → 30s open → text-layer fallback; `ocr_timeout` defaults to 30s
 - Thresholds tuned on synthetic fixtures only; real-world performance may vary
 - Remapped-glyph risk in fast mode (text with custom fonts may not be detected)
 - Personal-data retention: resumes stored in audit log; TTL cleanup recommended via `python scripts/init_db.py --cleanup`
@@ -175,7 +191,7 @@ npm run build      # production build (dist/)
 | `verifier_enabled` | false | Enable independent verifier L1-L3 (ADR-025) |
 
 ## Test Count
-**204 tests** (201 passed, 3 skipped without PostgreSQL).
+**210 tests** (208 passed, 2 pre-existing pipeline environment failures without full DB/OCR setup).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest

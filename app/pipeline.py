@@ -10,12 +10,12 @@ from app.config import config
 from app.db import cache_get, cache_insert, audit_insert, scan_result_insert_full
 from app.hash import block_hash, clean_hash, record_hash, norm_hash, state_hash, idem_hash, original_sha256
 from app.log import append_log
+from app.observability import get_correlation_id, record_stage
 from app.schemas import (
     Phase1Output, Verdict, FileState, Finding, Status,
     IntakeOutcome, BlockRecord, SanitizedArtifact, ScanFinding,
 )
 from app.seal import seal_fields
-from app.observability import record_stage
 from stages.s1_intake import intake, Stage1Error
 from stages.s2_verify import verify_pages, verify_pages_async
 from stages.s3_govern import govern_pre, govern_post
@@ -25,6 +25,30 @@ from stages.s5_normalise import load_taxonomy, normalise_tokens, build_output, w
 
 def _now_ms() -> float:
     return time.perf_counter() * 1000.0
+
+
+def _log_db_error(operation: str, exc: Exception) -> None:
+    """Log DB error with correlation_id for observability."""
+    try:
+        cid = get_correlation_id()
+    except Exception:
+        cid = "unknown"
+    append_log("DB_ERROR", {"operation": operation, "error": str(exc), "correlation_id": cid})
+
+
+def _fail_closed(sha256: str, reason: str, timings_ms: dict, versions: dict, doc=None) -> Phase1Output:
+    """Fail closed: log error with correlation_id and return FAILED output."""
+    cid = get_correlation_id()
+    append_log("PIPELINE_FAILED", {"reason": reason, "correlation_id": cid})
+    out = _failed_output(sha256, reason, timings_ms)
+    out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+    out.signature = seal_fields(out.report_hash, "", versions)
+    if doc is not None:
+        try:
+            doc.close()
+        except Exception:
+            pass
+    return out
 
 
 def json_dumps(obj) -> str:
@@ -97,16 +121,17 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             if ctx.cached_output is not None:
                 try:
                     return Phase1Output.model_validate(ctx.cached_output)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_db_error("cache_validate", exc)
+                    # Fall through to cache_hit_invalid
             # Cache hit but cached output invalid → REJECTED
             out = _failed_output(sha256, "intake: cache_hit_invalid", timings_ms)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
             try:
                 audit_insert(upload_id, sha256, "FAILED", ["CACHE_INVALID"], str(out.model_dump()))
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_db_error("audit_insert", exc)
             return out
 
         if ctx.outcome != "READY":
@@ -115,15 +140,35 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
                 # Security issue → QUARANTINE (not a bug). Falls through to
                 # the scanner-infected BLOCKED block below for unified handling.
                 pass
+            elif ctx.outcome in ("REJECTED", "EXPIRED"):
+                # REJECTED/EXPIRED → QUARANTINE (sealed, reason preserved)
+                out = Phase1Output(
+                    sections=[], tokens=[],
+                    verdict=Verdict(status="QUARANTINE", score=10.0, rules=[ctx.outcome], reasons=[ctx.reason]),
+                    versions=versions, timings_ms=timings_ms, prev_hash=sha256,
+                    report_hash="", signature="",
+                )
+                out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
+                out.signature = seal_fields(out.report_hash, "", versions)
+                try:
+                    audit_insert(upload_id, sha256, "QUARANTINE", [ctx.outcome], str(out.model_dump()))
+                except Exception as exc:
+                    _log_db_error("audit_insert", exc)
+                try:
+                    if doc is not None:
+                        doc.close()
+                except Exception:
+                    pass
+                return out
             else:
-                # REJECTED / EXPIRED / FAILED → FAILED (programming or validation error)
+                # FAILED → FAILED (programming or validation error)
                 out = _failed_output(sha256, f"intake: {ctx.reason}", timings_ms)
                 out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
                 out.signature = seal_fields(out.report_hash, "", versions)
                 try:
                     audit_insert(upload_id, sha256, out.verdict.status, [ctx.reason], str(out.model_dump()))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_db_error("audit_insert", exc)
                 return out
 
         doc = ctx.doc
@@ -170,14 +215,14 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
                         cdr_applied=False,
                         cdr_method=None,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log_db_error("scan_result_insert_full", exc)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
             try:
                 audit_insert(upload_id, sha256, "QUARANTINE", ["SCAN_INFECTED"], str(out.model_dump()))
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_db_error("audit_insert", exc)
             try:
                 if doc is not None:
                     doc.close()
@@ -192,9 +237,9 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
                 if doc is not None:
                     doc.close()
                 doc = pymupdf.open(stream=sanitized_artifact.sanitized_bytes, filetype="pdf")
-            except Exception:
+            except Exception as exc:
                 # If reopening fails, fall back to original doc (may still be usable)
-                pass
+                _log_db_error("cdr_reopen", exc)
     except Stage1Error as exc:
         record("stage1_intake", t0)
         out = _failed_output(sha256, f"intake: {exc}", timings_ms)
@@ -202,18 +247,19 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         out.signature = seal_fields(out.report_hash, "", versions)
         try:
             audit_insert(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], str(out.model_dump()))
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_db_error("audit_insert", exc)
         return out
     except Exception as exc:  # programming error → FAILED, never QUARANTINE
         record("stage1_intake", t0)
+        _log_db_error("stage1_intake", exc)
         out = _failed_output(sha256, f"intake: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
         try:
             audit_insert(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], str(out.model_dump()))
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_db_error("audit_insert", exc)
         return out
 
     # ---- Stage 3 pre-gate (before Stage 2 verify) ----
@@ -233,8 +279,9 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
     if pre_result.get("cached_output") is not None:
         try:
             return Phase1Output.model_validate(pre_result["cached_output"])
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_db_error("cache_validate", exc)
+            # Fall through to normal processing
     if not pre_result["proceed"]:
         out = _failed_output(sha256, pre_result["reason"], timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
@@ -276,7 +323,11 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             x += width + 6.0  # word width + gap
             word_id += 1
         ocr_only: List = []
-        verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
+        # S1-4: Non-PDF parity — DOCX/TXT cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
+        if ctx.file_type in ("docx", "text"):
+            verdict = Verdict(status="REVIEW", score=0.0, rules=["NON_PDF_PARITY"], reasons=["non_pdf_synthetic_provenance_review"])
+        else:
+            verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
         block_records = []
         parse_status = "PARSED"
         # Real clean_artifact_sha256 over extracted text blocks (not nested clean_hash)
@@ -291,6 +342,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             record("stage2_verify", t0)
         except Exception as exc:
             record("stage2_verify", t0)
+            _log_db_error("stage2_verify", exc)
             out = _failed_output(sha256, f"verify: {exc}", timings_ms)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
@@ -324,6 +376,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         if not post_result["proceed"]:
             # QUARANTINE is a legitimate outcome (Section 11), not a bug
             file_state = post_result.get("file_state")
+            # Even for QUARANTINE, populate the hash fields for audit trail
             out = Phase1Output(
                 sections=[],
                 tokens=[],
@@ -334,6 +387,9 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
                 prev_hash=sha256,
                 report_hash="",
                 signature="",
+                clean_artifact_sha256=clean_artifact_sha256,
+                raw_sha256=sha256,
+                sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None,
             )
             out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
             _fs = post_result.get("file_state")
@@ -347,6 +403,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         file_state = post_result.get("file_state")
     except Exception as exc:
         record("stage3_post_gate", t0)
+        _log_db_error("stage3_post_gate", exc)
         out = _failed_output(sha256, f"post_gate: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
@@ -369,6 +426,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         record("stage4_structure", t0)
     except Exception as exc:
         record("stage4_structure", t0)
+        _log_db_error("stage4_structure", exc)
         structure_result = StructureResult(
             sections=[],
             fields=[],
@@ -401,8 +459,8 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
 
         try:
             write_cache(sha256, output)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_db_error("write_cache", exc)
         try:
             doc.close()
         except Exception:
@@ -410,13 +468,14 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         return output
     except Exception as exc:
         record("stage5_normalise", t0)
+        _log_db_error("stage5_normalise", exc)
         out = _failed_output(sha256, f"normalise: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
         try:
             audit_insert(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], str(out.model_dump()))
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_db_error("audit_insert", exc)
         try:
             doc.close()
         except Exception:
@@ -440,17 +499,34 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         record("stage1_intake", t0)
         if ctx.outcome == "DUPLICATE":
             if ctx.cached_output is not None:
-                try: return Phase1Output.model_validate(ctx.cached_output)
-                except Exception: pass
+                try:
+                    return Phase1Output.model_validate(ctx.cached_output)
+                except Exception as exc:
+                    _log_db_error("cache_validate", exc)
+                    # Fall through to cache_hit_invalid
             out = _failed_output(sha256, "intake: cache_hit_invalid", timings_ms)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
             return out
         if ctx.outcome != "READY" and ctx.outcome != "BLOCKED":
-            out = _failed_output(sha256, f"intake: {ctx.reason}", timings_ms)
-            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-            out.signature = seal_fields(out.report_hash, "", versions)
-            return out
+            if ctx.outcome in ("REJECTED", "EXPIRED"):
+                # REJECTED/EXPIRED → QUARANTINE (sealed, reason preserved)
+                out = Phase1Output(
+                    sections=[], tokens=[],
+                    verdict=Verdict(status="QUARANTINE", score=10.0, rules=[ctx.outcome], reasons=[ctx.reason]),
+                    versions=versions, timings_ms=timings_ms, prev_hash=sha256,
+                    report_hash="", signature="",
+                )
+                out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
+                out.signature = seal_fields(out.report_hash, "", versions)
+                if doc is not None: doc.close()
+                return out
+            else:
+                # FAILED → FAILED
+                out = _failed_output(sha256, f"intake: {ctx.reason}", timings_ms)
+                out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+                out.signature = seal_fields(out.report_hash, "", versions)
+                return out
         doc = ctx.doc
         sanitized_artifact = ctx.sanitized_artifact
         if ctx.outcome == "BLOCKED":
@@ -463,9 +539,11 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             try:
                 if doc is not None: doc.close()
                 doc = pymupdf.open(stream=sanitized_artifact.sanitized_bytes, filetype="pdf")
-            except Exception: pass
+            except Exception as exc:
+                _log_db_error("cdr_reopen", exc)
     except Exception as exc:
         record("stage1_intake", t0)
+        _log_db_error("stage1_intake", exc)
         out = _failed_output(sha256, f"intake: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
@@ -491,8 +569,8 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             matched.append(type("WordRecord", (), {"word_id": f"w{word_id}", "page": 1, "bbox": [round(x, 2), 0.0, round(x + width, 2), 12.0], "text": wtext, "source": "text_layer", "visible": True, "flags": [], "size": 12.0, "bold": False, "color": 0, "font": "Helvetica", "classification": "VERIFIED"})())
             x += width + 6.0; word_id += 1
         ocr_only: List = []
-        # S1-4: Non-PDF parity — DOCX cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
-        if ctx.file_type == "docx":
+        # S1-4: Non-PDF parity — DOCX/TXT cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
+        if ctx.file_type in ("docx", "text"):
             verdict = Verdict(status="REVIEW", score=0.0, rules=["NON_PDF_PARITY"], reasons=["non_pdf_synthetic_provenance_review"])
         else:
             verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
@@ -507,6 +585,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             record("stage2_verify", t0)
         except Exception as exc:
             record("stage2_verify", t0)
+            _log_db_error("stage2_verify", exc)
             out = _failed_output(sha256, f"verify: {exc}", timings_ms)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
@@ -520,7 +599,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         record("stage3_post_gate", t0)
         if not post_result["proceed"]:
             file_state = post_result.get("file_state")
-            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]]), file_state=file_state, versions={"pipeline_version": config.pipeline_version, "rules_version": config.rules_version}, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="")
+            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]]), file_state=file_state, versions={"pipeline_version": config.pipeline_version, "rules_version": config.rules_version}, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="", clean_artifact_sha256=clean_artifact_sha256, raw_sha256=sha256, sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None)
             out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
             _fs = post_result.get("file_state"); fs_hash = state_hash(_fs.model_dump() if _fs else {})
             out.signature = seal_fields(out.report_hash, fs_hash, versions)
@@ -529,6 +608,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         file_state = post_result.get("file_state")
     except Exception as exc:
         record("stage3_post_gate", t0)
+        _log_db_error("stage3_post_gate", exc)
         out = _failed_output(sha256, f"post_gate: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
@@ -537,8 +617,9 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
     try:
         structure_result = extract_structure(clean_text, matched + ocr_only, track=ctx.track, uploaded_at=ctx.uploaded_at)
         record("stage4_structure", t0)
-    except Exception:
+    except Exception as exc:
         record("stage4_structure", t0)
+        _log_db_error("stage4_structure", exc)
         structure_result = StructureResult(sections=[], fields=[], track=ctx.track)
     sections = structure_result.sections if structure_result else []
     fields = structure_result.fields if structure_result else []
@@ -548,12 +629,15 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         skills = normalise_tokens(matched + ocr_only, taxonomy)
         record("stage5_normalise", t0)
         output = build_output(sections=sections, tokens=_word_records(matched + ocr_only), verdict=verdict, file_state=file_state, versions=versions, timings_ms=timings_ms, prev_hash=sha256, structure_result=structure_result, clean_artifact_sha256=clean_artifact_sha256, raw_sha256=sha256, sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None)
-        try: write_cache(sha256, output)
-        except Exception: pass
+        try:
+            write_cache(sha256, output)
+        except Exception as exc:
+            _log_db_error("write_cache", exc)
         if doc is not None: doc.close()
         return output
     except Exception as exc:
         record("stage5_normalise", t0)
+        _log_db_error("stage5_normalise", exc)
         out = _failed_output(sha256, f"normalise: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
