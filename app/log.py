@@ -14,6 +14,10 @@ LOG_ENTRY_KINDS = {
     "TOMBSTONE",
     "CHECKPOINT",
     "DB_ERROR",
+    # additive (ADR-038): events the pipeline already emits
+    "PIPELINE_FAILED",
+    "VERIFIER_RESULT",
+    "STRUCTURE_FEED",
 }
 
 

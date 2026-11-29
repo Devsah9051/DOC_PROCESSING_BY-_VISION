@@ -29,6 +29,7 @@ dependencies = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 markers = [
     "no_stress: bypass stub_db fixture for tests that don't need DB stubbing",
 ]

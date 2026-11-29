@@ -61,21 +61,43 @@ def recompute_report_hash(output: Phase1Output) -> str:
     )
 
 
+# Outputs sealed by pipeline_version < 1.1.0 used legacy early-exit recipes
+# (plain sha256 over the JSON dump, seal with an empty file_state hash).
+CANONICAL_SEAL_SINCE = (1, 1, 0)
+
+
+def _version_tuple(v) -> tuple:
+    parts = []
+    for p in str(v or "0").split("."):
+        digits = "".join(ch for ch in p if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    return tuple((parts + [0, 0, 0])[:3])
+
+
+def is_legacy_output(output: Phase1Output) -> bool:
+    return _version_tuple((output.versions or {}).get("pipeline_version")) < CANONICAL_SEAL_SINCE
+
+
 def _early_exit_hashes(output: Phase1Output) -> set:
-    """Hash forms used by the pipeline's early-exit (QUARANTINE/FAILED) outputs."""
+    """Hash forms accepted for early-exit (QUARANTINE/FAILED/lifecycle) outputs.
+
+    Canonical (>= 1.1.0): norm_hash(model_dump minus signature/report_hash/
+    timings_ms). The legacy sha256-over-JSON form is accepted ONLY for rows
+    sealed by an older pipeline_version, so old rows keep verifying."""
     import json
     forms = set()
     try:
         forms.add(norm_hash(output.model_dump(exclude={"signature", "report_hash", "timings_ms"})))
     except Exception:
         pass
-    try:
-        d = output.model_dump()
-        d["report_hash"] = ""
-        d["signature"] = ""
-        forms.add(hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())
-    except Exception:
-        pass
+    if is_legacy_output(output):
+        try:
+            d = output.model_dump()
+            d["report_hash"] = ""
+            d["signature"] = ""
+            forms.add(hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())
+        except Exception:
+            pass
     return forms
 
 
@@ -91,7 +113,9 @@ def verify_l1_integrity(output: Phase1Output, public_key: Optional[str] = None) 
         seal_ok = True
         if output.signature:
             pk = public_key or public_key_b64()
-            fs_candidates = [state_hash(output.file_state.model_dump() if output.file_state else {}), ""]
+            fs_candidates = [state_hash(output.file_state.model_dump() if output.file_state else {})]
+            if is_legacy_output(output):
+                fs_candidates.append("")  # legacy early exits sealed an empty file_state hash
             seal_ok = any(
                 verify_seal(seal_payload(output.report_hash, fs, output.versions), output.signature, pk)
                 for fs in fs_candidates

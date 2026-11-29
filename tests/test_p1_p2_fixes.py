@@ -266,7 +266,7 @@ def test_structure_feed_end_to_end_is_sealed(clean_pdf, monkeypatch):
     from app.verifier import verify_l1_integrity
     monkeypatch.setattr(pl.config, "structure_flags_feed_verdict", True)
     monkeypatch.setattr(pl, "_apply_structure_feed",
-                        lambda v, fs, sr, sk, _o=pl._apply_structure_feed: _o(v, fs, _sr(["M3_OVERLAPPING_BBOX"]), sk))
+                        lambda v, fs, sr, sk, _o=pl._apply_structure_feed, **kw: _o(v, fs, _sr(["M3_OVERLAPPING_BBOX"]), sk, **kw))
     out = pl.run_phase1(clean_pdf, "r.pdf", "u-feed")
     assert out.verdict.status == "REVIEW"
     assert verify_l1_integrity(out).passed

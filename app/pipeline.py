@@ -41,9 +41,7 @@ def _fail_closed(sha256: str, reason: str, timings_ms: dict, versions: dict, doc
     """Fail closed: log error with correlation_id and return FAILED output."""
     cid = get_correlation_id()
     append_log("PIPELINE_FAILED", {"reason": reason, "correlation_id": cid})
-    out = _failed_output(sha256, reason, timings_ms)
-    out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-    out.signature = seal_fields(out.report_hash, "", versions)
+    out = _seal_early_exit(_failed_output(sha256, reason, timings_ms), versions)
     if doc is not None:
         try:
             doc.close()
@@ -264,9 +262,7 @@ def _pre_gate_stop_output(upload_id: str, sha256: str, pre_result: dict, timings
     """P1-9: SUPERSEDED / ARCHIVED_INACTIVE are lifecycle states, not FAILED."""
     state = pre_result.get("state")
     if state not in ("SUPERSEDED", "ARCHIVED_INACTIVE"):
-        out = _failed_output(sha256, pre_result["reason"], timings_ms)
-        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-        out.signature = seal_fields(out.report_hash, "", versions)
+        out = _seal_early_exit(_failed_output(sha256, pre_result["reason"], timings_ms), versions)
         _audit(upload_id, sha256, "FAILED", ["PRE_GATE_STOP"], out)
         return out
     out = Phase1Output(
@@ -275,8 +271,7 @@ def _pre_gate_stop_output(upload_id: str, sha256: str, pre_result: dict, timings
         versions=versions, timings_ms=timings_ms, prev_hash=sha256,
         report_hash="", signature="", raw_sha256=sha256,
     )
-    out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
-    out.signature = seal_fields(out.report_hash, "", versions)
+    _seal_early_exit(out, versions)
     _audit(upload_id, sha256, state, [state], out)
     return out
 
@@ -286,7 +281,8 @@ def _pre_gate_stop_output(upload_id: str, sha256: str, pre_result: dict, timings
 STRUCTURE_LIFT_RULES = ("R8_DATE_IN_FUTURE", "R9_END_BEFORE_START")
 
 
-def _apply_structure_feed(verdict: Verdict, file_state, structure_result, skills):
+def _apply_structure_feed(verdict: Verdict, file_state, structure_result, skills,
+                          upload_id: Optional[str] = None, sha256: Optional[str] = None):
     """P2 (behind structure_flags_feed_verdict, default off): feed Stage 4/5
     flags into the verdict. Additive findings; can only lift CLEAN -> REVIEW."""
     if not config.structure_flags_feed_verdict or structure_result is None:
@@ -316,9 +312,17 @@ def _apply_structure_feed(verdict: Verdict, file_state, structure_result, skills
         return verdict, file_state
     status = verdict.status
     reasons = list(verdict.reasons)
+    lifted_rules = [f.rule_id for f in findings[len(verdict.findings):] if f.severity != "Informational"]
     if lift and status == "CLEAN":
         status = "REVIEW"
         reasons.append("structure_feed: Stage 4 flags lifted CLEAN -> REVIEW (ADR-032 cap)")
+        append_log("STRUCTURE_FEED", {
+            "upload_id": upload_id,
+            "sha256": sha256,
+            "from": "CLEAN",
+            "to": "REVIEW",
+            "rules": lifted_rules,
+        })
     new_verdict = Verdict(
         status=status, score=verdict.score,
         rules=list(verdict.rules) + [f.rule_id for f in findings[len(verdict.findings):]],
@@ -353,11 +357,18 @@ def _failed_output(sha256: str, reason: str, timings_ms: dict) -> Phase1Output:
     )
 
 
-def _sealed_failed(sha256: str, reason: str, timings_ms: dict, versions: dict) -> Phase1Output:
-    out = _failed_output(sha256, reason, timings_ms)
-    out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-    out.signature = seal_fields(out.report_hash, "", versions)
+def _seal_early_exit(out: Phase1Output, versions: dict) -> Phase1Output:
+    """Canonical seal recipe for every early-exit output (ADR-038):
+    report_hash = norm_hash(model_dump minus signature/report_hash/timings_ms),
+    signature over the real file_state hash."""
+    out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
+    fs_hash = state_hash(out.file_state.model_dump() if out.file_state else {})
+    out.signature = seal_fields(out.report_hash, fs_hash, versions)
     return out
+
+
+def _sealed_failed(sha256: str, reason: str, timings_ms: dict, versions: dict) -> Phase1Output:
+    return _seal_early_exit(_failed_output(sha256, reason, timings_ms), versions)
 
 
 def _close(doc) -> None:
@@ -440,8 +451,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
                 versions=versions, timings_ms=timings_ms, prev_hash=sha256,
                 report_hash="", signature="",
             )
-            out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
-            out.signature = seal_fields(out.report_hash, "", versions)
+            _seal_early_exit(out, versions)
             _audit(upload_id, sha256, "QUARANTINE", [ctx.outcome], out)
             return out
 
@@ -466,8 +476,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
                 report_hash="", signature="",
             )
             _persist_blocked_scan(ctx, sha256)
-            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-            out.signature = seal_fields(out.report_hash, "", versions)
+            _seal_early_exit(out, versions)
             _audit(upload_id, sha256, "QUARANTINE", ["SCAN_INFECTED"], out)
             _close(doc)
             return out
@@ -568,9 +577,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
                 raw_sha256=sha256,
                 sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None,
             )
-            out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
-            fs_hash = state_hash(file_state.model_dump() if file_state else {})
-            out.signature = seal_fields(out.report_hash, fs_hash, versions)
+            _seal_early_exit(out, versions)
             _close(doc)
             return out
     except Exception as exc:
@@ -617,7 +624,8 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             invariants = skills[0].pop("_invariants", None)
             unmapped_rate = invariants.get("unmapped_rate") if invariants else None
 
-        verdict, file_state = _apply_structure_feed(verdict, file_state, structure_result, skills)
+        verdict, file_state = _apply_structure_feed(verdict, file_state, structure_result, skills,
+                                                    upload_id=upload_id, sha256=sha256)
         output = build_output(
             sections=structure_result.sections,
             tokens=_word_records(downstream_words),

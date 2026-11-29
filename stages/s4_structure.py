@@ -17,9 +17,11 @@ from app.schemas import WordRecord, Section as SchemaSection, Field as SchemaFie
 SECTION_ALIASES: Dict[str, List[str]] = {
     "contact": ["contact", "personal details", "personal information"],
     "summary": ["summary", "professional summary", "profile", "objective", "career objective"],
-    "experience": ["experience", "work experience", "employment", "professional experience", "work history"],
+    "experience": ["experience", "work experience", "employment", "professional experience", "work history",
+                   "responsibilities", "missions"],
     "education": ["education", "academic background", "qualifications"],
-    "skills": ["skills", "technical skills", "core competencies", "expertise"],
+    "skills": ["skills", "technical skills", "core competencies", "expertise",
+               "requirements", "qualifications required"],
     "certifications": ["certifications", "certificates", "licenses"],
     "projects": ["projects", "key projects", "selected projects"],
     "publications": ["publications", "research publications", "papers"],
@@ -259,24 +261,29 @@ class WordIndex:
         return None, []
 
     def _match(self, needle: str, consume: bool) -> Tuple[Optional[str], List[float]]:
+        ids, bbox = self._match_all(needle, consume)
+        return (ids[0], bbox) if ids else (None, [])
+
+    def _match_all(self, needle: str, consume: bool) -> Tuple[List[str], List[float]]:
+        """Exact match; multi-word needles return EVERY matched word id."""
         key = self._key(needle)
         if not key:
-            return None, []
+            return [], []
         wid, bbox = self._first(key, consume, set())
         if wid is not None:
             if consume:
                 self._used.add(wid)
-            return wid, bbox
+            return [wid], bbox
         parts = [self._key(p) for p in needle.split()]
         parts = [p for p in parts if p]
         if len(parts) < 2:
-            return None, []
+            return [], []
         picked: List[Tuple[str, List[float]]] = []
         taken: Set[str] = set()
         for part in parts:
             pwid, pbbox = self._first(part, consume, taken)
             if pwid is None:
-                return None, []
+                return [], []
             picked.append((pwid, pbbox))
             taken.add(pwid)
         if consume:
@@ -284,7 +291,15 @@ class WordIndex:
         boxes = [b for _, b in picked if len(b) >= 4]
         union = [min(b[0] for b in boxes), min(b[1] for b in boxes),
                  max(b[2] for b in boxes), max(b[3] for b in boxes)] if boxes else []
-        return picked[0][0], union
+        return [w for w, _ in picked], union
+
+    def find_all(self, needle: str) -> Tuple[List[str], List[float]]:
+        """Like find() but returns ALL matched word ids + their union bbox."""
+        return self._match_all(needle, consume=True)
+
+    def lookup_all(self, needle: str) -> Tuple[List[str], List[float]]:
+        """Like lookup() but returns ALL matched word ids + their union bbox."""
+        return self._match_all(needle, consume=False)
 
     def find(self, needle: str) -> Tuple[Optional[str], List[float]]:
         """Return first unused exact (word_id, bbox) for needle. Marks as used."""
@@ -359,6 +374,63 @@ def _parse_date_raw(value: str) -> Optional[date]:
         except Exception:
             continue
     return None
+
+
+F3_MIN_OVERLAP = 0.25
+
+
+def _has_f3_overlap(word_records) -> bool:
+    by_line: Dict[Tuple[int, int], List[List[float]]] = {}
+    for wr in word_records:
+        b = list(getattr(wr, "bbox", []) or [])
+        if len(b) < 4:
+            continue
+        h = max(b[3] - b[1], 1.0)
+        key = (getattr(wr, "page", 1), round(((b[1] + b[3]) / 2) / (h / 2)))
+        by_line.setdefault(key, []).append(b)
+    for boxes in by_line.values():
+        boxes.sort(key=lambda b: b[0])
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                b1, b2 = boxes[i], boxes[j]
+                if b2[0] >= b1[2]:
+                    break
+                ox = min(b1[2], b2[2]) - max(b1[0], b2[0])
+                oy = min(b1[3], b2[3]) - max(b1[1], b2[1])
+                if ox <= 0 or oy <= 0:
+                    continue
+                smaller = min((b1[2] - b1[0]) * (b1[3] - b1[1]), (b2[2] - b2[0]) * (b2[3] - b2[1]))
+                if smaller > 0 and (ox * oy) / smaller >= F3_MIN_OVERLAP:
+                    return True
+    return False
+
+
+def _as_word_records(records) -> list:
+    """Convert raw OcrBox-like objects (page, bbox, text, confidence; no
+    word_id) into WordRecords; everything else passes through unchanged."""
+    out = []
+    used: Set[str] = set()
+    for r in records or []:
+        if hasattr(r, "word_id"):
+            out.append(r)
+            used.add(r.word_id)
+            continue
+        bbox = [float(v) for v in getattr(r, "bbox", [0, 0, 0, 0])]
+        base = f"ocr-{getattr(r, 'page', 0)}-{round(bbox[0])}-{round(bbox[1])}"
+        wid, n = base, 1
+        while wid in used:
+            wid, n = f"{base}-{n}", n + 1
+        used.add(wid)
+        out.append(WordRecord(word_id=wid, page=int(getattr(r, "page", 0)), bbox=bbox,
+                              text=str(getattr(r, "text", "")), source="ocr", visible=True, flags=[]))
+    return out
+
+
+def _union_bbox(a: List[float], b: List[float]) -> List[float]:
+    boxes = [x for x in (a, b) if x and len(x) >= 4]
+    if not boxes:
+        return []
+    return [min(x[0] for x in boxes), min(x[1] for x in boxes), max(x[2] for x in boxes), max(x[3] for x in boxes)]
 
 
 def _parse_iso(value) -> Optional[date]:
@@ -1289,6 +1361,11 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     labels: List[Dict[str, str]] = []
     proposer: Optional[Dict] = None
 
+    # Defensive: raw OcrBox objects (no word_id / flags / size) -> word records
+    word_records = _as_word_records(word_records)
+    if flag_records is not None:
+        flag_records = _as_word_records(flag_records)
+
     def ledger_entry(event: str, payload: dict) -> None:
         entry = {"event": event, "payload": payload}
         ledger.append(entry)
@@ -1381,14 +1458,14 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     fields: List[SchemaField] = []
 
     def add_field(name: str, value: str, needle: str) -> None:
-        wid, bbox = index.find(needle)
+        wids, bbox = index.find_all(needle)
         fields.append(SchemaField(
             name=name,
             value=value,
-            word_ids=[wid] if wid else [],
+            word_ids=wids,
             bbox=bbox,
         ))
-        ledger_entry("field_extracted", {"name": name, "value": value, "word_id": wid})
+        ledger_entry("field_extracted", {"name": name, "value": value, "word_id": wids[0] if wids else None})
 
     for m in EMAIL_RE.finditer(clean_text):
         add_field("email", m.group(0), m.group(0))
@@ -1420,13 +1497,15 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     for m in date_matches:
         raw = m.group(0)
         parsed = _parse_date_cached(raw)
-        wid, bbox = index.find(raw)
+        # look up without consuming: the range pass links the same words
+        wids, bbox = index.lookup_all(raw)
         date_tokens.append({
             "raw": raw,
             "parsed": parsed,
             "start": m.start(),
             "end": m.end(),
-            "word_id": wid,
+            "word_id": wids[0] if wids else None,
+            "word_ids": wids,
             "bbox": bbox,
         })
 
@@ -1441,9 +1520,9 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         start_parsed = _parse_date_cached(start_raw)
         end_parsed = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
         
-        # Find matching tokens
-        start_wid, start_bbox = index.find(start_raw)
-        end_wid, end_bbox = index.find(end_raw)
+        # Find matching tokens (all words of both ends)
+        start_wids, start_bbox = index.find_all(start_raw)
+        end_wids, end_bbox = index.find_all(end_raw)
         
         is_present = _is_present(end_raw)
         end_date = as_of_date if is_present else end_parsed
@@ -1453,8 +1532,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             end=end_date.isoformat() if end_date else None,
             is_present=is_present,
             raw_text=f"{start_raw} - {end_raw}",
-            word_ids=[start_wid] if start_wid else [],
-            bbox=start_bbox,
+            word_ids=start_wids + [w for w in end_wids if w not in start_wids],
+            bbox=_union_bbox(start_bbox, end_bbox),
         ))
         
         # Mark tokens as used (by raw text)
@@ -1474,7 +1553,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         field = SchemaField(
             name="date",
             value=raw,
-            word_ids=[wid] if wid else [],
+            word_ids=list(dt["word_ids"]),
             bbox=bbox,
         )
         fields.append(field)
@@ -1485,7 +1564,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             end=None,
             is_present=False,
             raw_text=raw,
-            word_ids=[wid] if wid else [],
+            word_ids=list(dt["word_ids"]),
             bbox=bbox,
         ))
 
@@ -1664,21 +1743,11 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         if len(heading_sizes) >= 2 and len(set(heading_sizes)) > 1:
             rule_flags.append(RULE_F2)
 
-        # F3: Overlapping text blocks (word bboxes overlap)
-        word_bboxes = [(i, wr.bbox) for i, wr in enumerate(word_records) if len(wr.bbox) >= 4]
-        f3_found = False
-        for a in range(len(word_bboxes)):
-            for b in range(a + 1, len(word_bboxes)):
-                _, b1 = word_bboxes[a]
-                _, b2 = word_bboxes[b]
-                ox = max(0, min(b1[2], b2[2]) - max(b1[0], b2[0]))
-                oy = max(0, min(b1[3], b2[3]) - max(b1[1], b2[1]))
-                if ox > 0 and oy > 0:
-                    rule_flags.append(RULE_F3)
-                    f3_found = True
-                    break
-            if f3_found:
-                break
+        # F3: Overlapping text blocks - only words on the SAME page and line,
+        # overlapping by at least F3_MIN_OVERLAP of the smaller box (kerning /
+        # touching boxes are not overlaps)
+        if _has_f3_overlap(word_records):
+            rule_flags.append(RULE_F3)
 
         # F4: Text outside margins (page width 612pt, margins ~40pt)
         for line in lines:

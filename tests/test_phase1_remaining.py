@@ -418,3 +418,169 @@ def test_stage2_and_post_gate_failures_audited_once(target, runner, clean_pdf, m
     out = pl.run_phase1(clean_pdf, "r.pdf", "u") if runner == "sync" else asyncio.run(pl.run_phase1_async(clean_pdf, "r.pdf", "u"))
     assert out.verdict.status == "FAILED"
     assert audits == [("FAILED", ["PIPELINE_ERROR"])]
+
+
+# ---------------------------------------------------------------------------
+# P2-8: multi-word fields link all their words
+# ---------------------------------------------------------------------------
+def test_phone_links_all_four_words_with_union_bbox():
+    res = _st("Contact\n+1 555 123 4567\n")
+    phone = next(f for f in res.fields if f.name == "phone")
+    assert phone.value == "+1 555 123 4567"
+    assert len(phone.word_ids) == 4
+    words = {w.word_id: w for w in _words("Contact\n+1 555 123 4567\n")}
+    boxes = [words[w].bbox for w in phone.word_ids]
+    assert phone.bbox == [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                          max(b[2] for b in boxes), max(b[3] for b in boxes)]
+
+
+def test_date_range_links_start_and_end_words():
+    res = _st("Experience\nJan 2020 - Jun 2021\n")
+    di = next(d for d in res.date_intervals if d.start == "2020-01-01")
+    assert len(di.word_ids) == 4  # Jan, 2020, Jun, 2021
+
+
+def test_word_index_find_keeps_signature():
+    from stages.s4_structure import WordIndex
+    idx = WordIndex(_words("Jan 2020\n"))
+    wid, bbox = idx.lookup("Jan 2020")
+    assert isinstance(wid, str) and len(bbox) == 4
+    ids, _ = idx.lookup_all("Jan 2020")
+    assert len(ids) == 2
+
+
+# ---------------------------------------------------------------------------
+# P2-9: canonical seal recipe; L1 passes on every terminal outcome
+# ---------------------------------------------------------------------------
+def _raise_down(*a, **k):
+    raise RuntimeError("down")
+
+
+class _NotLatest:
+    def is_latest_version(self, sha, seq):
+        return False
+
+
+def _outcomes(request, monkeypatch):
+    import app.pipeline as pl
+    import stages.s3_govern as s3
+    outs = {}
+    outs["clean"] = pl.run_phase1(request.getfixturevalue("clean_pdf"), "r.pdf", "u")
+    outs["review_txt"] = pl.run_phase1(b"Jane Doe\n\nSkills\nPython\n", "r.txt", "u")
+    outs["blocked"] = pl.run_phase1(request.getfixturevalue("javascript_pdf"), "x.pdf", "u")
+    outs["rejected"] = pl.run_phase1(request.getfixturevalue("corrupt_pdf"), "x.pdf", "u")
+    outs["quarantine_s2"] = pl.run_phase1(request.getfixturevalue("injection_visible_pdf"), "x.pdf", "u")
+    with monkeypatch.context() as m:
+        m.setattr(pl, "verify_pages", _raise_down)
+        outs["failed"] = pl.run_phase1(request.getfixturevalue("clean_pdf"), "r.pdf", "u")
+    with monkeypatch.context() as m:
+        m.setattr(s3, "get_version_service", lambda cfg: _NotLatest())
+        outs["superseded"] = pl.run_phase1(request.getfixturevalue("clean_pdf"), "r.pdf", "u")
+    return outs
+
+
+def test_l1_passes_on_every_terminal_outcome_and_detects_tampering(request, monkeypatch):
+    from app.verifier import verify_l1_integrity
+    outs = _outcomes(request, monkeypatch)
+    statuses = {k: o.verdict.status for k, o in outs.items()}
+    assert {"CLEAN", "REVIEW", "QUARANTINE", "FAILED", "SUPERSEDED"} <= set(statuses.values()), statuses
+    for name, out in outs.items():
+        res = verify_l1_integrity(out)
+        assert res.passed, (name, res.detail)
+        t = out.model_copy(deep=True)
+        t.verdict.reasons = list(t.verdict.reasons) + ["tampered"]
+        assert not verify_l1_integrity(t).passed, name
+
+
+def _legacy_failed(version):
+    import hashlib
+    from app.pipeline import _failed_output, json_dumps
+    from app.seal import seal_fields
+    out = _failed_output("sha", "old", {})
+    out.versions = {"pipeline_version": version, "rules_version": "1.0.0"}
+    out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+    out.signature = seal_fields(out.report_hash, "", out.versions)
+    return out
+
+
+def test_legacy_seal_accepted_only_for_old_pipeline_versions():
+    from app.verifier import verify_l1_integrity
+    assert verify_l1_integrity(_legacy_failed("1.0.0")).passed       # old rows keep verifying
+    assert not verify_l1_integrity(_legacy_failed("1.1.0")).passed   # new rows need the canonical recipe
+
+
+# ---------------------------------------------------------------------------
+# P2-10: structure feed lift is logged (through the real kind validation)
+# ---------------------------------------------------------------------------
+def test_structure_feed_lift_logs_event(monkeypatch):
+    import app.pipeline as pl
+    import app.log as log_mod
+    from types import SimpleNamespace
+    from app.schemas import Verdict, ManipulationFlag
+    events = []
+
+    def recording(kind, payload, *a, **k):
+        if kind not in log_mod.LOG_ENTRY_KINDS:  # same validation as the real log
+            raise ValueError(f"invalid log entry kind: {kind}")
+        events.append((kind, payload))
+    monkeypatch.setattr(pl, "append_log", recording)
+    monkeypatch.setattr(pl.config, "structure_flags_feed_verdict", True)
+    mf = ManipulationFlag(flag_id="M3_OVERLAPPING_BBOX", rule_id="M3_OVERLAPPING_BBOX", evidence="e", severity="High")
+    sr = SimpleNamespace(manipulation_flags=[mf], rule_flags=["R9_END_BEFORE_START"])
+    v, _ = pl._apply_structure_feed(Verdict(status="CLEAN", score=0.0), None, sr, [], upload_id="u-feed", sha256="sha-feed")
+    assert v.status == "REVIEW"
+    assert events == [("STRUCTURE_FEED", {"upload_id": "u-feed", "sha256": "sha-feed", "from": "CLEAN",
+                                          "to": "REVIEW", "rules": ["M3_OVERLAPPING_BBOX", "R9_END_BEFORE_START"]})]
+    events.clear()
+    pl._apply_structure_feed(Verdict(status="REVIEW", score=2.0), None, sr, [], upload_id="u", sha256="s")
+    assert events == []  # no lift, no event
+
+
+def test_all_emitted_log_kinds_are_registered():
+    import pathlib
+    import re
+    from app.log import LOG_ENTRY_KINDS
+    emitted = set()
+    for path in list(pathlib.Path("app").glob("*.py")) + list(pathlib.Path("stages").rglob("*.py")):
+        emitted |= set(re.findall(r'append_log\("([A-Z_]+)"', path.read_text(encoding="utf-8")))
+    assert emitted and emitted <= LOG_ENTRY_KINDS, emitted - LOG_ENTRY_KINDS
+
+
+# ---------------------------------------------------------------------------
+# P2-11: hardening
+# ---------------------------------------------------------------------------
+def test_extract_structure_accepts_raw_ocr_boxes():
+    from stages.s2_verify.ocr import OcrBox
+    boxes = [OcrBox(page=0, bbox=[72, 100, 160, 112], text="Experience", confidence=0.9),
+             OcrBox(page=0, bbox=[72, 120, 200, 132], text="Python developer", confidence=0.9)]
+    res = extract_structure("Experience\nPython developer\n", boxes, flag_records=boxes)
+    assert any(s.name == "experience" for s in res.sections)
+
+
+def _wbox(wid, b, page=1):
+    return WordRecord(word_id=wid, page=page, bbox=b, text="x", source="t", visible=True)
+
+
+def test_f3_same_line_min_overlap_only():
+    from stages.s4_structure import _has_f3_overlap
+    assert not _has_f3_overlap([_wbox("a", [0, 0, 50, 10]), _wbox("b", [49, 0, 90, 10])])          # kerning touch
+    assert not _has_f3_overlap([_wbox("a", [0, 0, 50, 10]), _wbox("b", [0, 0, 50, 10], page=2)])   # other page
+    assert not _has_f3_overlap([_wbox("a", [0, 0, 50, 10]), _wbox("b", [10, 40, 40, 50])])         # other line
+    assert _has_f3_overlap([_wbox("a", [0, 0, 50, 10]), _wbox("b", [10, 1, 45, 11])])              # real overlap
+
+
+def test_jd_aliases_satisfy_j1_j2():
+    text = ("Missions\nLead the team daily and own delivery\nRequirements\n"
+            "Python, SQL, Docker, Kubernetes, AWS, Terraform, Linux, Git, CI, CD, Agile\n")
+    res = extract_structure(text, _words(text), track="job_description")
+    names = {s.name for s in res.sections}
+    assert {"experience", "skills"} <= names
+    assert "J1_MISSING_REQUIREMENTS_SECTION" not in res.rule_flags
+    assert "J2_MISSING_RESPONSIBILITIES" not in res.rule_flags
+
+
+def test_pytest_testpaths_configured():
+    import tomllib
+    with open("pyproject.toml", "rb") as fh:
+        data = tomllib.load(fh)
+    assert data["tool"]["pytest"]["ini_options"]["testpaths"] == ["tests"]
