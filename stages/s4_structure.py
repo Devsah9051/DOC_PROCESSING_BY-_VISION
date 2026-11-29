@@ -660,67 +660,157 @@ def _is_heading_line(line: Line, body_median_size: Optional[float], cfg) -> bool
 
 
 def _build_lines(word_records, cfg) -> List[Line]:
-    """Group word_records by page + rounded y0 + column into Line objects.
+    """Group word_records into Line objects (Phase 0 - multi-column-safe).
 
-    Computes per-line: text, bbox, size_max, size_median, bold_ratio,
-    caps_ratio, x0, gap_before, page.
-    Also computes line_pitch = median Δy between consecutive lines.
+    Key improvements over the fixed-10pt-bucket approach:
+    - Line grouping uses font-height-relative tolerance (~0.5x median line
+      height) so lines with large/small fonts are not spuriously split.
+    - Column detection uses XY-cut on whitespace gutters (not a fixed 80pt
+      threshold). A gutter must span >=2 visual rows to count as a real
+      column boundary, so isolated gaps (e.g. a right-aligned date on the
+      same visual line as the entry name) are NOT treated as column breaks.
+    - Lines are sorted left-to-right across columns, then top-to-bottom
+      within each column; gap_before is tracked per (page, col_id).
+
+    Returns (lines, body_median_size, line_pitch).
     """
-    # Group by (page, rounded y0) first, then split by x0 gaps (columns)
-    page_y0_dict: Dict[Tuple[int, int], List] = {}
+    # ------------------------------------------------------------------
+    # Step 1: Estimate per-page median line height from word bboxes.
+    # ------------------------------------------------------------------
+    page_heights: Dict[int, List[float]] = {}
     for wr in word_records:
         page = getattr(wr, "page", 1)
-        y0 = round(wr.bbox[1] / 10) * 10  # round to nearest 10pt line bucket
-        key = (page, y0)
-        page_y0_dict.setdefault(key, []).append(wr)
+        h = wr.bbox[3] - wr.bbox[1]
+        if h > 0:
+            page_heights.setdefault(page, []).append(h)
 
-    # For each (page, y0) group, split into columns by x0 gaps
-    line_dict: Dict[Tuple[int, int, int], List] = {}  # (page, y0, column) -> words
-    for (page, y0), wrs in page_y0_dict.items():
-        wrs_sorted = sorted(wrs, key=lambda w: round(w.bbox[0]))
-        if not wrs_sorted:
+    page_median_height: Dict[int, float] = {}
+    for pg, hs in page_heights.items():
+        hs_s = sorted(hs)
+        page_median_height[pg] = hs_s[len(hs_s) // 2]
+
+    def _line_tol(page: int) -> float:
+        """Y-grouping tolerance ~0.5x median line height (clamped 4-20pt)."""
+        mh = page_median_height.get(page, 12.0)
+        return max(4.0, min(20.0, 0.5 * mh))
+
+    # ------------------------------------------------------------------
+    # Step 2: Group words into y-bands using font-height-relative tolerance.
+    # We iterate words sorted by y0 and greedily accumulate into the nearest
+    # open band; a new band starts when no existing band is within tolerance.
+    # ------------------------------------------------------------------
+    page_words: Dict[int, List] = {}
+    for wr in word_records:
+        page_words.setdefault(getattr(wr, "page", 1), []).append(wr)
+
+    # (page, band_representative_y) -> [words]
+    raw_bands: Dict[Tuple[int, float], List] = {}
+    band_order: List[Tuple[int, float]] = []
+
+    for pg in sorted(page_words):
+        tol = _line_tol(pg)
+        wrs_sorted_y = sorted(page_words[pg], key=lambda w: w.bbox[1])
+        for wr in wrs_sorted_y:
+            y0 = wr.bbox[1]
+            matched_key = None
+            # Scan open bands for this page (they are ordered by insertion,
+            # roughly ascending y, so the first match is usually the right one)
+            for bk in band_order:
+                if bk[0] != pg:
+                    continue
+                if abs(y0 - bk[1]) <= tol:
+                    matched_key = bk
+                    break
+            if matched_key is None:
+                matched_key = (pg, y0)
+                band_order.append(matched_key)
+                raw_bands[matched_key] = []
+            raw_bands[matched_key].append(wr)
+
+    # ------------------------------------------------------------------
+    # Step 3: Detect column boundaries per page via XY-cut.
+    # We collect inter-word gaps within the same y-band and treat a midpoint
+    # as a "gutter candidate".  A candidate is a real column boundary only
+    # when it appears in >=2 distinct y-bands (spanning multiple lines).
+    # This prevents a single wide gap (e.g. a right-aligned date on its line)
+    # from being misclassified as a column split.
+    # ------------------------------------------------------------------
+    page_col_breaks: Dict[int, List[float]] = {}
+
+    for pg in sorted(page_words):
+        mh = page_median_height.get(pg, 12.0)
+        # A real column gutter is wider than 3x line height AND at least 36pt
+        min_gutter = max(36.0, 3.0 * mh)
+
+        # Collect gutter representatives from each band.
+        # We use the x0 of the RIGHT word (column start) rather than the
+        # midpoint, so clustering is robust when the left-column width varies.
+        gutter_x0s: List[float] = []
+        for bk, bwrs in raw_bands.items():
+            if bk[0] != pg:
+                continue
+            bwrs_x = sorted(bwrs, key=lambda w: w.bbox[0])
+            for i in range(1, len(bwrs_x)):
+                gap = bwrs_x[i].bbox[0] - bwrs_x[i - 1].bbox[2]
+                if gap >= min_gutter:
+                    gutter_x0s.append(bwrs_x[i].bbox[0])
+
+        if not gutter_x0s:
+            page_col_breaks[pg] = []
             continue
-        
-        # Split into columns by large x0 gaps (> 80pt)
-        columns = []
-        current_col = [wrs_sorted[0]]
-        for w in wrs_sorted[1:]:
-            prev_x1 = current_col[-1].bbox[2]
-            curr_x0 = w.bbox[0]
-            if curr_x0 - prev_x1 > 80:  # significant gap = new column
-                columns.append(current_col)
-                current_col = [w]
-            else:
-                current_col.append(w)
-        columns.append(current_col)
-        
-        for col_idx, col_wrs in enumerate(columns):
-            line_dict[(page, y0, col_idx)] = col_wrs
 
-    # Sort keys by (page, y0, column)
-    sorted_keys = sorted(line_dict.keys(), key=lambda k: (k[0], k[1], k[2]))
+        # Cluster by x0 of right segment with tolerance = min_gutter (generous).
+        gutter_x0s.sort()
+        clusters: List[List[float]] = [[gutter_x0s[0]]]
+        for g in gutter_x0s[1:]:
+            if g - clusters[-1][-1] <= min_gutter:
+                clusters[-1].append(g)
+            else:
+                clusters.append([g])
+
+        # Keep only clusters with >=2 occurrences (real column gutter).
+        # Break coordinate = minimum x0 of cluster (leftmost column start).
+        breaks: List[float] = []
+        for cl in clusters:
+            if len(cl) >= 2:
+                breaks.append(min(cl))
+        page_col_breaks[pg] = sorted(breaks)
+
+    def _col_id(pg: int, x0: float) -> int:
+        breaks = page_col_breaks.get(pg, [])
+        return sum(1 for bp in breaks if x0 >= bp)
+
+    # ------------------------------------------------------------------
+    # Step 4: Assign each word to (page, y_rep, col_id) and build Lines.
+    # Sort order: page asc, col_id asc (left-to-right), y_rep asc.
+    # ------------------------------------------------------------------
+    line_dict: Dict[Tuple[int, float, int], List] = {}
+    for bk, bwrs in raw_bands.items():
+        pg, y_rep = bk
+        for wr in bwrs:
+            cid = _col_id(pg, wr.bbox[0])
+            lk = (pg, y_rep, cid)
+            line_dict.setdefault(lk, []).append(wr)
+
+    sorted_keys = sorted(line_dict.keys(), key=lambda k: (k[0], k[2], k[1]))
 
     lines: List[Line] = []
-    prev_y1: Optional[float] = None
-    prev_page: Optional[int] = None
-    y_positions: List[float] = []
+    # Track prev_y1 per (page, col_id) for per-column gap_before
+    prev_y1_map: Dict[Tuple[int, int], float] = {}
 
     for key in sorted_keys:
-        page, y0_bucket, col_idx = key
+        pg, y_rep, col_id = key
         wrs = sorted(line_dict[key], key=lambda w: round(w.bbox[0]))
 
-        # Merge text left-to-right
         text_parts = [w.text for w in wrs if w.text.strip()]
         text = " ".join(text_parts)
 
-        # Bounding box
         x0 = min(w.bbox[0] for w in wrs)
         y0 = min(w.bbox[1] for w in wrs)
         x1 = max(w.bbox[2] for w in wrs)
         y1 = max(w.bbox[3] for w in wrs)
         bbox = [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)]
 
-        # Typography
         sizes = [w.size for w in wrs if w.size is not None]
         size_max = max(sizes) if sizes else None
         size_median = sorted(sizes)[len(sizes) // 2] if sizes else None
@@ -728,16 +818,19 @@ def _build_lines(word_records, cfg) -> List[Line]:
         bold_count = sum(1 for w in wrs if w.bold)
         bold_ratio = bold_count / len(wrs) if wrs else None
 
-        # Caps ratio
         alpha_chars = [c for c in text if c.isalpha()]
-        caps_ratio = sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars) if alpha_chars else None
+        caps_ratio = (
+            sum(1 for c in alpha_chars if c.isupper()) / len(alpha_chars)
+            if alpha_chars else None
+        )
 
-        # Gap before (only compare with previous line on same page)
+        col_key = (pg, col_id)
         gap_before = None
-        if prev_y1 is not None and page == prev_page:
-            gap_before = round(y0 - prev_y1, 1)
+        if col_key in prev_y1_map:
+            gap_before = round(y0 - prev_y1_map[col_key], 1)
+        prev_y1_map[col_key] = y1
 
-        line = Line(
+        lines.append(Line(
             text=text,
             bbox=bbox,
             size_max=size_max,
@@ -746,39 +839,36 @@ def _build_lines(word_records, cfg) -> List[Line]:
             caps_ratio=caps_ratio,
             x0=round(x0, 1),
             gap_before=gap_before,
-            page=page,
+            page=pg,
             word_ids=[w.word_id for w in wrs],
-        )
-        lines.append(line)
-        y_positions.append(y0)
-        prev_y1 = y1
-        prev_page = page
+        ))
 
-    # Compute line_pitch = median Δy between consecutive lines on same page
-    page_y_positions: Dict[int, List[float]] = {}
-    for line in lines:
-        page_y_positions.setdefault(line.page, []).append(line.bbox[1])
+    # ------------------------------------------------------------------
+    # Step 5: Compute line_pitch and body_median_size.
+    # line_pitch = median delta-y per (page, col_id).
+    # ------------------------------------------------------------------
+    col_y_positions: Dict[Tuple[int, int], List[float]] = {}
+    for lk in sorted_keys:
+        pg, y_rep, cid = lk
+        col_y_positions.setdefault((pg, cid), []).append(y_rep)
 
     line_pitches: List[float] = []
-    for page, ys in page_y_positions.items():
+    for (pg, cid), ys in col_y_positions.items():
         if len(ys) >= 2:
-            ys_sorted = sorted(ys)
-            deltas = [ys_sorted[i] - ys_sorted[i - 1] for i in range(1, len(ys_sorted)) if ys_sorted[i] - ys_sorted[i - 1] > 0]
+            ys_s = sorted(ys)
+            deltas = [
+                ys_s[i] - ys_s[i - 1]
+                for i in range(1, len(ys_s))
+                if ys_s[i] - ys_s[i - 1] > 0
+            ]
             if deltas:
                 line_pitches.append(sorted(deltas)[len(deltas) // 2])
 
     line_pitch = sorted(line_pitches)[len(line_pitches) // 2] if line_pitches else 12.0
 
-    # Compute body_median_size from all lines
-    all_sizes = [l.size_median for l in lines if l.size_median is not None]
+    all_sizes = [ln.size_median for ln in lines if ln.size_median is not None]
     body_median_size = sorted(all_sizes)[len(all_sizes) // 2] if all_sizes else None
 
-    # Assign gap_before and line_pitch to each line
-    for line in lines:
-        # Recompute gap_before more precisely using previous line's y1
-        pass  # already computed above
-
-    # Set body_median_size on config temporarily? No, just pass to heading detection
     return lines, body_median_size, line_pitch
 
 
@@ -1008,60 +1098,210 @@ def _build_content_tree(
 ) -> ContentTree:
     """Build structured content tree from extracted sections and fields (§8.9).
 
-    Only runs when config.structure_content_tree_enabled=True.
+    Phase 1 — line-driven:
+    - Entry detection uses line_class (HEADING/LIST_ITEM) and typography cues
+      in addition to same-line date ranges, so multi-line entries (org on
+      one line, date on the next) are captured correctly.
+    - Dates support "Jan 2026 – Mar 2026", "Jan 2026 Mar 2026", "Present";
+      a date-only line binds to the preceding header line.
+    - tech = line containing "·" bullet (dot-separated tech list);
+      achievements = action-verb bullets; work = other LIST_ITEM lines.
+    - Projects: new entry at every header/link line; ALL projects captured;
+      tagline extracted after em-dash/pipe separator; tech from "·" line.
+    - Education/certifications split on bullet markers (•/-) only.
+    - Phone: longest digit run not inside email/date/URL span.
+    - Title = second contact line (after name) without contact data.
+    - len<80 title limit removed (project names can be longer).
     """
-    import re
+    import re as _re
     from collections import defaultdict
 
-    # Build word index for text lookups
     index = WordIndex(word_records)
-
     content = ContentTree()
 
+    # Build a fast section-name -> list-of-Line lookup for the line-driven path.
+    # We map each line to the section it belongs to by comparing line indices to
+    # section start/end line ranges.
+    section_line_map: Dict[str, List[Line]] = defaultdict(list)
+    if lines:
+        # Build (section, start_line, end_line) list
+        sec_ranges = [(s, s.start_line, s.end_line) for s in sections]
+        for li, ln in enumerate(lines):
+            for sec, sl, el in sec_ranges:
+                if sl <= li <= el:
+                    section_line_map[sec.name].append(ln)
+                    break
+
+    def _sec_lines(name: str) -> List[Line]:
+        """Lines belonging to the named section (excluding the heading line)."""
+        sl = section_line_map.get(name, [])
+        sec = next((s for s in sections if s.name == name), None)
+        if sec and sl:
+            # Drop the first line if it IS the section heading
+            first = sl[0]
+            if _canonical_for(first.text) == name:
+                sl = sl[1:]
+        return sl
+
     # ------------------------------------------------------------------
-    # Personal info (from contact section + fields)
+    # Helper: extract date range from a line's text; supports:
+    #   "Jan 2026 – Mar 2026", "Jan 2026 Mar 2026", "Present"
+    # Returns (start_iso, end_iso, is_present, raw) or None.
+    # ------------------------------------------------------------------
+    _SPACED_RANGE_RE = _re.compile(
+        r'\b(?P<start>' + _DATE_ALT + r')\s+(?P<end>' + _DATE_ALT + r'|(?:' + _PRESENT_ALT + r')\b)',
+        _re.IGNORECASE,
+    )
+
+    def _extract_date(text: str):
+        """Return (start_iso, end_iso, is_present, raw) or None."""
+        m = _first_range(text, as_of_year)
+        if m is None:
+            # Try spaced range (no dash/to separator)
+            m = _SPACED_RANGE_RE.search(text)
+            if m is None:
+                return None
+        try:
+            start_raw = m.group("start") if hasattr(m, "groupdict") and "start" in m.groupdict() else m.group(1)
+            end_raw   = m.group("end")   if hasattr(m, "groupdict") and "end"   in m.groupdict() else m.group(2)
+        except (IndexError, AttributeError):
+            return None
+        start_dt = _parse_date_cached(start_raw)
+        is_present = _is_present(end_raw)
+        end_dt = None if is_present else _parse_date_cached(end_raw)
+        return (
+            start_dt.isoformat() if start_dt else None,
+            end_dt.isoformat() if end_dt else None,
+            is_present,
+            m.group(0),
+        )
+
+    # True if a line's text looks like a date-only line
+    def _is_date_only(text: str) -> bool:
+        t = text.strip()
+        if not t:
+            return False
+        di = _extract_date(t)
+        if di is None:
+            return False
+        # The whole line is consumed by the date range
+        raw = di[3]
+        return len(raw.strip()) >= len(t.strip()) * 0.75
+
+    # True if a line is a header/entry start (HEADING class, or bold/large)
+    def _is_entry_header(ln: Line, body_size: Optional[float]) -> bool:
+        if ln.line_class == "HEADING":
+            return True
+        if ln.bold_ratio is not None and ln.bold_ratio >= 0.6:
+            return True
+        if (ln.size_max is not None and body_size and
+                ln.size_max >= 1.15 * body_size):
+            return True
+        return False
+
+    # Compute body_size from lines
+    _all_sz = [ln.size_median for ln in lines if ln.size_median is not None]
+    _body_sz: Optional[float] = sorted(_all_sz)[len(_all_sz) // 2] if _all_sz else None
+
+    # Dot/bullet separator for tech lines (e.g. "Python · Django · React")
+    _DOT_TECH_RE = _re.compile(r'[·•]')
+    # Role keywords
+    _ROLE_KW = _re.compile(
+        r'\b(engineer|developer|analyst|manager|lead|architect|designer|'
+        r'scientist|consultant|director|officer|intern|associate|senior|junior)\b',
+        _re.IGNORECASE,
+    )
+
+    def _split_tech(text: str) -> List[str]:
+        """Split a tech line on ·, •, comma, semicolon."""
+        # Remove a leading label like "Technologies:" or "Tech Stack:"
+        text = _re.sub(r'^[A-Za-z /&]+:\s*', '', text).strip()
+        parts = _re.split(r'[·•,;]+', text)
+        return [p.strip().strip('- ') for p in parts if p.strip()]
+
+    # ------------------------------------------------------------------
+    # Personal info
     # ------------------------------------------------------------------
     contact_section = next((s for s in sections if s.name == "contact"), None)
     if contact_section:
         body = _section_body_lines(contact_section)
-        # Name: first header line that looks like a person name (2-4 alphabetic
-        # words, Title Case or ALL CAPS, no digits / @ / URL).
-        for idx, cand in enumerate(body[:3]):
+        for idx, cand in enumerate(body[:4]):
             words = cand.replace(".", " ").split()
             if (
-                2 <= len(words) <= 4
+                2 <= len(words) <= 5
                 and all(w.isalpha() and (w.istitle() or w.isupper()) for w in words)
                 and _canonical_for(cand) is None
+                and not EMAIL_RE.search(cand)
+                and not URL_RE.search(cand)
             ):
                 content.personal.name = cand
-                # Title: next short line without contact data
-                if idx + 1 < len(body):
-                    nxt = body[idx + 1]
-                    if len(nxt) <= 60 and "@" not in nxt and not any(ch.isdigit() for ch in nxt) \
-                            and not URL_RE.search(nxt):
+                # Title: next short non-contact line
+                for nxt in body[idx + 1: idx + 4]:
+                    if (
+                        "@" not in nxt
+                        and not URL_RE.search(nxt)
+                        and not _is_date_only(nxt)
+                        and len(nxt.split()) >= 1
+                        and not nxt[0].isdigit()
+                    ):
                         content.personal.title = nxt
+                        break
                 break
 
     if content.personal.name is None and lines:
         first = lines[0].text.strip()
         fw = first.split()
-        if 2 <= len(fw) <= 4 and all(w.isalpha() and (w.istitle() or w.isupper()) for w in fw) \
-                and _canonical_for(first) is None:
+        if (
+            2 <= len(fw) <= 5
+            and all(w.isalpha() and (w.istitle() or w.isupper()) for w in fw)
+            and _canonical_for(first) is None
+        ):
             content.personal.name = first
 
-    # Populate from fields
-    for field in fields:
-        if field.name == "email":
-            content.personal.email = field.value
-        elif field.name == "phone":
-            content.personal.phone = field.value
-        elif field.name in ("linkedin", "github", "url"):
-            content.personal.links.append(field.value)
-        elif field.name == "location":
-            content.personal.location = field.value
+    # Phone: longest digit-run NOT inside email/date/URL span
+    _contact_text = contact_section.text if contact_section else ""
+    _nd = non_date_spans(_contact_text)
+    best_phone: Optional[str] = None
+    best_len = 0
+    for ps, pe in phone_spans(_contact_text):
+        if _overlaps(ps, pe, _nd):
+            continue
+        cand = _contact_text[ps:pe].strip()
+        digits = sum(c.isdigit() for c in cand)
+        if digits > best_len:
+            best_len = digits
+            best_phone = cand
+    if best_phone:
+        content.personal.phone = best_phone
+
+    # Location: first line in contact that looks like "City, State" or "City, Country"
+    if contact_section:
+        for ln_text in _section_body_lines(contact_section):
+            ln_text = ln_text.strip()
+            # city/state pattern: 2-3 words, comma, may include digits for ZIP
+            if (
+                _re.search(r'[A-Za-z]+,\s*[A-Za-z]', ln_text)
+                and "@" not in ln_text
+                and not URL_RE.search(ln_text)
+                and len(ln_text) <= 60
+            ):
+                content.personal.location = ln_text
+                break
+
+    # Populate email/links from fields
+    for f in fields:
+        if f.name == "email" and not content.personal.email:
+            content.personal.email = f.value
+        elif f.name in ("linkedin", "github", "url"):
+            if f.value not in content.personal.links:
+                content.personal.links.append(f.value)
+        elif f.name == "location" and not content.personal.location:
+            content.personal.location = f.value
+        elif f.name == "phone" and not content.personal.phone:
+            content.personal.phone = f.value
 
     # ------------------------------------------------------------------
-    # Skills (from skills section)
+    # Skills
     # ------------------------------------------------------------------
     skills_section = next((s for s in sections if s.name == "skills"), None)
     if skills_section:
@@ -1082,207 +1322,308 @@ def _build_content_tree(
             sline = sline.lstrip("•●◦▪*-· ").strip()
             if not sline:
                 continue
-            m_cat = re.match(r"^([A-Za-z][A-Za-z /&+.-]{0,30}):\s*(.*)$", sline)
+            m_cat = _re.match(r"^([A-Za-z][A-Za-z /&+.-]{0,30}):\s*(.*)$", sline)
             if m_cat:
                 current_category = m_cat.group(1).strip()
                 rest = m_cat.group(2)
-                for item in re.split(r"[,;|•◦▪]+", rest):
+                for item in _re.split(r"[,;|•◦▪]+", rest):
                     _add_skill(current_category, item)
             else:
-                for item in re.split(r"\s*[,;|•◦▪]+\s*", sline):
+                for item in _re.split(r"\s*[,;|•◦▪]+\s*", sline):
                     _add_skill(current_category, item)
 
     # ------------------------------------------------------------------
-    # Experience (from experience section)
+    # Experience (line-driven)
     # ------------------------------------------------------------------
-    exp_section = next((s for s in sections if s.name == "experience"), None)
-    if exp_section:
-        lines_exp = _section_body_lines(exp_section)
-        current_entry = None
+    exp_lines = _sec_lines("experience")
+    if exp_lines:
+        current_entry: Optional[ExperienceEntry] = None
         pending_header: Optional[str] = None
-        for line in lines_exp:
-            # Check if line has a date range (start - end)
-            date_match = _first_range(line, as_of_year)
-            if date_match:
-                if current_entry:
-                    content.experience.append(current_entry)
-                start_raw = date_match.group(1)
-                end_raw = date_match.group(2)
-                start_dt = _parse_date_cached(start_raw)
-                end_dt = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
-                is_present = _is_present(end_raw)
-                
-                # Extract org/role from text before the date (or the preceding
-                # header line when the date sits on its own line)
-                before_date = line[:date_match.start()].strip().rstrip('|,–—-').strip()
+
+        def _flush_exp() -> None:
+            nonlocal current_entry
+            if current_entry:
+                content.experience.append(current_entry)
+                current_entry = None
+
+        for ln in exp_lines:
+            text = ln.text.strip()
+            if not text:
+                continue
+
+            date_info = _extract_date(text)
+
+            # --- entry header detection ---
+            # A line starts a new entry when:
+            # (a) It is classified HEADING or has bold/size cue, OR
+            # (b) It is non-bullet and followed by a date-only line, OR
+            # (c) It contains role keywords and is short (<= 80 chars)
+            is_hdr = _is_entry_header(ln, _body_sz)
+            is_bullet = text.startswith(_BULLETS)
+            is_tech_line = bool(_re.search(
+                r'\b(tech|stack|language|framework|tool)s?\b', text, _re.IGNORECASE
+            )) or bool(_DOT_TECH_RE.search(text))
+
+            if date_info and not is_bullet:
+                # This line contains a date range → potentially the header+date line
+                start_iso, end_iso, is_present, raw_date = date_info
+                before_date = text[:text.find(raw_date)].strip().rstrip("|,–—-").strip()
                 if not before_date and pending_header:
                     before_date = pending_header
                 pending_header = None
-                parts = [p.strip() for p in re.split(r'\s*[|,–—]\s+|\s+at\s+', before_date) if p.strip()]
-                org = parts[0] if parts else None
-                role = parts[1] if len(parts) > 1 else None
-                
+
+                parts = [p.strip() for p in _re.split(r"\s*[|,–—]\s+|\s+at\s+", before_date) if p.strip()]
+                _flush_exp()
                 current_entry = ExperienceEntry(
-                    org=org,
-                    role=role,
-                    start=start_dt.isoformat() if start_dt else None,
-                    end=end_dt.isoformat() if end_dt else None,
+                    org=parts[0] if parts else None,
+                    role=parts[1] if len(parts) > 1 else None,
+                    start=start_iso,
+                    end=end_iso,
                     is_present=is_present,
                 )
-            elif current_entry is None:
-                pending_header = line
-            elif current_entry:
-                # Append to current entry - check if it's tech, work, or achievement
-                if re.search(r'\b(tech|stack|language|framework|tool)\b', line, re.IGNORECASE):
-                    techs = re.split(r'[,;•]+', line)
-                    current_entry.technologies.extend([t.strip() for t in techs if t.strip()])
-                elif line.startswith(_BULLETS):
-                    current_entry.work.append(line.lstrip(_BULLET_CHARS + ' ').strip())
-                elif any(kw in line.lower() for kw in ['achiev', 'improv', 'increas', 'reduc', 'deliver', 'led', 'built']):
-                    current_entry.achievements.append(line.strip())
+            elif _is_date_only(text) and current_entry is None and pending_header:
+                # Date-only line binding to preceding header
+                date_info2 = _extract_date(text)
+                if date_info2:
+                    start_iso, end_iso, is_present, _ = date_info2
+                    _flush_exp()
+                    org_role = pending_header
+                    parts = [p.strip() for p in _re.split(r"\s*[|,–—]\s+|\s+at\s+", org_role) if p.strip()]
+                    current_entry = ExperienceEntry(
+                        org=parts[0] if parts else None,
+                        role=parts[1] if len(parts) > 1 else None,
+                        start=start_iso,
+                        end=end_iso,
+                        is_present=is_present,
+                    )
+                    pending_header = None
+            elif is_hdr and not date_info:
+                # Header line without a date → remember as pending
+                _flush_exp()
+                pending_header = text
+            elif current_entry is not None:
+                if is_tech_line:
+                    current_entry.technologies.extend(_split_tech(text))
+                elif is_bullet:
+                    action_kws = ["achiev", "improv", "increas", "reduc",
+                                  "deliver", "led", "built", "drove", "scaled",
+                                  "launch", "design", "develop", "creat"]
+                    cleaned = text.lstrip(_BULLET_CHARS + " ").strip()
+                    if any(kw in cleaned.lower() for kw in action_kws):
+                        current_entry.achievements.append(cleaned)
+                    else:
+                        current_entry.work.append(cleaned)
                 else:
-                    current_entry.work.append(line.strip())
-        
-        if current_entry:
-            content.experience.append(current_entry)
+                    # Non-bullet body line: could be role continuation or work
+                    if not current_entry.role and _ROLE_KW.search(text):
+                        current_entry.role = text
+                    else:
+                        current_entry.work.append(text)
+            else:
+                # Still before first entry header
+                pending_header = text
+
+        _flush_exp()
 
     # ------------------------------------------------------------------
-    # Projects (from projects section)
+    # Projects (line-driven, capture ALL)
     # ------------------------------------------------------------------
-    proj_section = next((s for s in sections if s.name == "projects"), None)
-    if proj_section:
-        lines_proj = _section_body_lines(proj_section)
-        current_proj = None
-        for line in lines_proj:
-            date_match = _first_range(line, as_of_year)
-            is_bullet = line.startswith(_BULLETS)
-            is_tech = bool(re.search(r'\b(tech|stack|language|framework|tool)s?\b', line, re.IGNORECASE))
-            if date_match:
-                if current_proj:
-                    content.projects.append(current_proj)
-                start_raw = date_match.group(1)
-                end_raw = date_match.group(2)
-                start_dt = _parse_date_cached(start_raw)
-                end_dt = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
-                is_present = _is_present(end_raw)
-                
-                # Project name from line before date
-                name_part = line[:date_match.start()].strip().rstrip('|•-')
+    proj_lines = _sec_lines("projects")
+    if proj_lines:
+        current_proj: Optional[ProjectEntry] = None
+        _LINK_RE = _re.compile(r'https?://|www\.|github\.com/', _re.IGNORECASE)
+        _TAGLINE_RE = _re.compile(r'\s*[–—|]\s+(.+)$')
+
+        def _flush_proj() -> None:
+            nonlocal current_proj
+            if current_proj:
+                content.projects.append(current_proj)
+                current_proj = None
+
+        for ln in proj_lines:
+            text = ln.text.strip()
+            if not text:
+                continue
+            is_bullet = text.startswith(_BULLETS)
+            is_tech_line = bool(_DOT_TECH_RE.search(text)) or bool(_re.search(
+                r'\b(tech|stack|language|framework|tool)s?\b', text, _re.IGNORECASE
+            ))
+            is_link_line = bool(_LINK_RE.search(text))
+            date_info = _extract_date(text)
+            is_hdr = _is_entry_header(ln, _body_sz)
+
+            if is_hdr or (not is_bullet and not is_tech_line and not date_info and
+                          (current_proj is None or current_proj.work or current_proj.achievements)):
+                # New project header
+                _flush_proj()
+                name_text = text
+                # Extract tagline after separator
+                m_tag = _TAGLINE_RE.search(name_text)
+                tagline: Optional[str] = None
+                if m_tag:
+                    tagline = m_tag.group(1).strip()
+                    name_text = name_text[:m_tag.start()].strip()
                 current_proj = ProjectEntry(
-                    name=name_part or None,
-                    start=start_dt.isoformat() if start_dt else None,
-                    end=end_dt.isoformat() if end_dt else None,
-                    is_present=is_present,
+                    name=name_text.rstrip("|•-").strip() or None,
                 )
-            elif not is_bullet and not is_tech and len(line) < 80 and (
-                current_proj is None or current_proj.work or current_proj.achievements
-            ):
-                # New undated project title line
-                if current_proj:
-                    content.projects.append(current_proj)
-                current_proj = ProjectEntry(name=line.rstrip('|•-').strip())
-            elif current_proj:
-                if is_tech:
-                    techs = re.split(r'[,;•]+', line.split(':', 1)[-1])
-                    current_proj.technologies.extend([t.strip() for t in techs if t.strip()])
-                elif line.startswith(_BULLETS):
-                    current_proj.work.append(line.lstrip(_BULLET_CHARS + ' ').strip())
-                elif any(kw in line.lower() for kw in ['achiev', 'improv', 'increas', 'reduc', 'deliver', 'led', 'built']):
-                    current_proj.achievements.append(line.strip())
-                elif not current_proj.role and len(line) < 80:
-                    # Might be role
-                    current_proj.role = line
-        
-        if current_proj:
-            content.projects.append(current_proj)
+                if tagline and current_proj:
+                    current_proj.work.insert(0, tagline)
+            elif is_link_line and current_proj is not None:
+                urls = URL_RE.findall(text)
+                current_proj.links.extend(urls)
+            elif date_info and not is_bullet:
+                # Dated project header or date line
+                start_iso, end_iso, is_present, raw_date = date_info
+                before_date = text[:text.find(raw_date)].strip().rstrip("|,–—-").strip()
+                if current_proj and not before_date:
+                    # Date applies to current project
+                    current_proj.start = start_iso
+                    current_proj.end = end_iso
+                    current_proj.is_present = is_present
+                else:
+                    _flush_proj()
+                    current_proj = ProjectEntry(
+                        name=before_date or None,
+                        start=start_iso,
+                        end=end_iso,
+                        is_present=is_present,
+                    )
+            elif current_proj is not None:
+                if is_tech_line:
+                    current_proj.technologies.extend(_split_tech(text))
+                elif is_bullet:
+                    action_kws = ["achiev", "improv", "increas", "reduc",
+                                  "deliver", "led", "built", "drove", "scaled"]
+                    cleaned = text.lstrip(_BULLET_CHARS + " ").strip()
+                    if any(kw in cleaned.lower() for kw in action_kws):
+                        current_proj.achievements.append(cleaned)
+                    else:
+                        current_proj.work.append(cleaned)
+
+        _flush_proj()
 
     # ------------------------------------------------------------------
-    # Education (from education section)
+    # Education (line-driven, bullet-split only on •/-)
     # ------------------------------------------------------------------
-    edu_section = next((s for s in sections if s.name == "education"), None)
-    if edu_section:
-        lines_edu = _section_body_lines(edu_section)
-        for line in lines_edu:
-            # Look for degree, institution, date
-            degree = None
-            institution = None
-            field = None
-            start = None
-            end = None
-            score = None
-            
-            # Extract date range
-            date_match = _first_range(line, as_of_year)
-            if date_match:
-                start_dt = _parse_date_cached(date_match.group(1))
-                end_dt = _parse_date_cached(date_match.group(2)) if not _is_present(date_match.group(2)) else None
-            else:
-                start_dt = None
-                end_dt = None
-            
-            # Heuristics for degree/institution
-            parts = [p.strip() for p in line.split('|')]
-            if len(parts) >= 2:
-                institution = parts[0]
-                degree = parts[1]
-            elif len(parts) == 1:
-                # Try to split by comma
-                comma_parts = [p.strip() for p in parts[0].split(',')]
-                if len(comma_parts) >= 2:
-                    institution = comma_parts[0]
-                    degree = comma_parts[1]
+    edu_lines = _sec_lines("education")
+    if edu_lines:
+        current_edu: Optional[EducationEntry] = None
+        _SCORE_RE = _re.compile(r'(CGPA|GPA|score|grade)[: ]*([\d.]+)', _re.IGNORECASE)
+
+        def _flush_edu() -> None:
+            nonlocal current_edu
+            if current_edu:
+                content.education.append(current_edu)
+                current_edu = None
+
+        for ln in edu_lines:
+            text = ln.text.strip()
+            if not text:
+                continue
+            is_bullet = text.startswith(("•", "-", "–"))
+            if is_bullet:
+                # Only bullet markers split entries, not commas/colons
+                text = text.lstrip("•-– ").strip()
+                _flush_edu()
+                current_edu = None
+
+            date_info = _extract_date(text)
+            score_m = _SCORE_RE.search(text)
+
+            if _is_entry_header(ln, _body_sz) or (current_edu is None and not is_bullet):
+                _flush_edu()
+                # Parse institution | degree on this line
+                parts_pipe = [p.strip() for p in text.split("|")]
+                if len(parts_pipe) >= 2:
+                    institution = parts_pipe[0].rstrip(",")
+                    degree = parts_pipe[1]
                 else:
-                    institution = parts[0]
-            
-            # Look for CGPA/GPA/score
-            score_match = re.search(r'(CGPA|GPA|score)[: ]*([\d.]+)', line, re.IGNORECASE)
-            if score_match:
-                score = score_match.group(2)
-            
-            content.education.append(EducationEntry(
-                institution=institution,
-                degree=degree,
-                field=field,
-                start=start_dt.isoformat() if start_dt else None,
-                end=end_dt.isoformat() if end_dt else None,
-                score=score,
-            ))
+                    institution = text
+                    degree = None
+                start_iso = end_iso = None
+                if date_info:
+                    start_iso, end_iso, _, _ = date_info
+                current_edu = EducationEntry(
+                    institution=institution,
+                    degree=degree,
+                    start=start_iso,
+                    end=end_iso,
+                    score=score_m.group(2) if score_m else None,
+                )
+            elif current_edu is not None:
+                if date_info and not current_edu.start:
+                    start_iso, end_iso, _, _ = date_info
+                    current_edu.start = start_iso
+                    current_edu.end = end_iso
+                if score_m and not current_edu.score:
+                    current_edu.score = score_m.group(2)
+                if not current_edu.degree and text and not date_info:
+                    current_edu.degree = text
+        _flush_edu()
 
     # ------------------------------------------------------------------
-    # Certifications (from certifications section)
+    # Certifications (line-driven, bullet-split only)
     # ------------------------------------------------------------------
-    cert_section = next((s for s in sections if s.name == "certifications"), None)
-    if cert_section:
-        lines_cert = _section_body_lines(cert_section)
-        for line in lines_cert:
-            # Look for name, issuer, date
-            name = None
-            issuer = None
-            cert_date = None
-            
-            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b', line)
-            if date_match:
-                cert_dt = _parse_date_cached(date_match.group(1))
+    cert_lines = _sec_lines("certifications")
+    if cert_lines:
+        current_cert: Optional[CertificationEntry] = None
+        _CRED_RE = _re.compile(
+            r'(credential|certificate|cert)\s*(id|#|no\.?)[: ]*([A-Za-z0-9_-]+)',
+            _re.IGNORECASE,
+        )
+        _CERT_DATE_RE = _re.compile(
+            r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b'
+        )
+
+        def _flush_cert() -> None:
+            nonlocal current_cert
+            if current_cert:
+                content.certifications.append(current_cert)
+                current_cert = None
+
+        for ln in cert_lines:
+            text = ln.text.strip()
+            if not text:
+                continue
+            # Split only on bullet markers, not commas/colons
+            is_bullet = text.startswith(("•", "-", "–"))
+            if is_bullet:
+                _flush_cert()
+                text = text.lstrip("•-– ").strip()
+
+            cred_m = _CRED_RE.search(text)
+            date_m = _CERT_DATE_RE.search(text)
+            cert_dt = _parse_date_cached(date_m.group(1)) if date_m else None
+
+            # Pipe-separated: name | issuer
+            parts_pipe = [p.strip() for p in text.split("|")]
+            if len(parts_pipe) >= 2:
+                name = parts_pipe[0]
+                issuer = parts_pipe[1]
             else:
-                cert_dt = None
-            
-            parts = [p.strip() for p in line.split('|')]
-            if len(parts) >= 2:
-                name = parts[0]
-                issuer = parts[1]
-            elif len(parts) == 1:
-                comma_parts = [p.strip() for p in parts[0].split(',')]
-                if len(comma_parts) >= 2:
-                    name = comma_parts[0]
-                    issuer = comma_parts[1]
-                else:
-                    name = parts[0]
-            
-            content.certifications.append(CertificationEntry(
-                name=name,
-                issuer=issuer,
-                date=cert_dt.isoformat() if cert_dt else None,
-            ))
+                name = text
+                issuer = None
+
+            if _is_entry_header(ln, _body_sz) or current_cert is None or is_bullet:
+                _flush_cert()
+                current_cert = CertificationEntry(
+                    name=name,
+                    issuer=issuer,
+                    date=cert_dt.isoformat() if cert_dt else None,
+                    credential_id=cred_m.group(3) if cred_m else None,
+                )
+            else:
+                # Additional detail for current cert
+                if not current_cert.issuer and issuer:
+                    current_cert.issuer = issuer
+                if not current_cert.date and cert_dt:
+                    current_cert.date = cert_dt.isoformat()
+                if not current_cert.credential_id and cred_m:
+                    current_cert.credential_id = cred_m.group(3)
+                if not current_cert.url and URL_RE.search(text):
+                    current_cert.url = URL_RE.search(text).group(0)
+
+        _flush_cert()
 
     return content
 # ---------------------------------------------------------------------------

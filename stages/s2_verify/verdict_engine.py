@@ -486,28 +486,95 @@ def excluded_findings(matched: List[MatchedWord]) -> List[tuple]:
 
 
 def _assign_columns(words: List[MatchedWord]) -> dict:
-    """XY-cut column detection: assign column_id to each word based on x0 gaps."""
+    """XY-cut column detection (Phase 0 multi-column-safe).
+
+    Improvement over the previous fixed-80pt threshold:
+    - We collect inter-word gaps within the same y-band (same visual row)
+      and cluster them.  A gap midpoint is a true column break only when it
+      appears in >=2 distinct rows (spanning multiple lines), so a single
+      wide gap such as a right-aligned date on a single line does NOT create
+      a spurious column split.
+    - Minimum gutter: max(36pt, 3x median line height).
+    """
     if not words:
         return {}
-    sorted_by_x = sorted(words, key=lambda w: w.bbox[0])
-    column_breaks = []
-    for i in range(1, len(sorted_by_x)):
-        gap = sorted_by_x[i].bbox[0] - sorted_by_x[i - 1].bbox[0]
-        if gap > 80:
-            column_breaks.append((sorted_by_x[i - 1].bbox[0] + sorted_by_x[i].bbox[0]) / 2)
+
+    # Estimate median line height from words
+    heights = [w.bbox[3] - w.bbox[1] for w in words if w.bbox[3] > w.bbox[1]]
+    heights_s = sorted(heights) if heights else [12.0]
+    mh = heights_s[len(heights_s) // 2]
+    min_gutter = max(36.0, 3.0 * mh)
+
+    # Group words into y-bands (tolerance = 0.5x mh)
+    y_tol = max(4.0, min(20.0, 0.5 * mh))
+    bands: List[List[MatchedWord]] = []
+    band_reps: List[float] = []
+    for w in sorted(words, key=lambda w: w.bbox[1]):
+        y0 = w.bbox[1]
+        matched = None
+        for bi, rep in enumerate(band_reps):
+            if abs(y0 - rep) <= y_tol:
+                matched = bi
+                break
+        if matched is None:
+            bands.append([])
+            band_reps.append(y0)
+            matched = len(bands) - 1
+        bands[matched].append(w)
+
+    # Collect gutter representatives from each band.
+    # We use the x0 of the RIGHT word (column start x) rather than the
+    # midpoint, so clustering is robust when the left-column width varies.
+    gutter_x0s: List[float] = []
+    for band in bands:
+        band_x = sorted(band, key=lambda w: w.bbox[0])
+        for i in range(1, len(band_x)):
+            gap = band_x[i].bbox[0] - band_x[i - 1].bbox[2]
+            if gap >= min_gutter:
+                gutter_x0s.append(band_x[i].bbox[0])
+
+    # Cluster by x0 of right segment with tolerance = min_gutter (generous).
+    # A cluster appearing in >=2 bands is a real column break;
+    # the break coordinate is the minimum x0 in that cluster.
+    column_breaks: List[float] = []
+    if gutter_x0s:
+        gutter_x0s.sort()
+        clusters: List[List[float]] = [[gutter_x0s[0]]]
+        for g in gutter_x0s[1:]:
+            if g - clusters[-1][-1] <= min_gutter:
+                clusters[-1].append(g)
+            else:
+                clusters.append([g])
+        for cl in clusters:
+            if len(cl) >= 2:
+                column_breaks.append(min(cl))
+
     word_columns = {}
     for w in words:
         x0 = w.bbox[0]
-        col_id = sum(1 for bp in column_breaks if x0 > bp)
+        col_id = sum(1 for bp in column_breaks if x0 >= bp)
         word_columns[id(w)] = col_id
     return word_columns
 
 
 def _reading_order_text(words: List[MatchedWord]) -> str:
-    """3.11 clean_text in column reading order (XY-cut): columns left-to-right,
-    lines top-to-bottom within each column, words left-to-right within each line."""
+    """3.11 clean_text in column reading order (Phase 0 multi-column-safe).
+
+    Uses the improved _assign_columns (XY-cut with gutter-clustering) so
+    right-aligned dates stay on the same line as their entry and are not
+    split into a phantom second column.
+
+    Order: columns left-to-right, lines top-to-bottom within each column,
+    words left-to-right within each line.
+    """
     if not words:
         return ""
+
+    # Estimate y-band tolerance from median line height
+    heights = [w.bbox[3] - w.bbox[1] for w in words if w.bbox[3] > w.bbox[1]]
+    heights_s = sorted(heights) if heights else [12.0]
+    mh = heights_s[len(heights_s) // 2]
+    y_tol = max(4.0, min(20.0, 0.5 * mh))
 
     word_columns = _assign_columns(words)
     columns: dict[int, list] = defaultdict(list)
@@ -517,20 +584,27 @@ def _reading_order_text(words: List[MatchedWord]) -> str:
     output_lines = []
     for col_id in sorted(columns.keys()):
         col_words = columns[col_id]
-        # Group into lines by y (rounded to 10pt bucket)
-        lines: dict[tuple[int, int], list[str]] = {}
-        line_order: list[tuple[int, int]] = []
-        for w in col_words:
+        # Group into y-bands (font-height-relative, same as _assign_columns)
+        band_map: dict[tuple[int, float], list] = {}
+        band_keys_ordered: list[tuple[int, float]] = []
+        for w in sorted(col_words, key=lambda w: w.bbox[1]):
             if not w.text.strip():
                 continue
-            key = (w.page, round(w.bbox[1] / 10) * 10)
-            if key not in lines:
-                lines[key] = []
-                line_order.append(key)
-            lines[key].append(w)
-        line_order.sort()
-        for key in line_order:
-            line_words = sorted(lines[key], key=lambda w: round(w.bbox[0]))
+            pg = w.page
+            y0 = w.bbox[1]
+            matched_key = None
+            for bk in band_keys_ordered:
+                if bk[0] == pg and abs(y0 - bk[1]) <= y_tol:
+                    matched_key = bk
+                    break
+            if matched_key is None:
+                matched_key = (pg, y0)
+                band_keys_ordered.append(matched_key)
+                band_map[matched_key] = []
+            band_map[matched_key].append(w)
+        band_keys_ordered.sort()
+        for bk in band_keys_ordered:
+            line_words = sorted(band_map[bk], key=lambda w: round(w.bbox[0]))
             output_lines.append(" ".join(w.text for w in line_words if w.text.strip()))
 
     return "\n".join(output_lines)
