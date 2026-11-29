@@ -118,9 +118,18 @@ def test_off_page_flagged(off_page_pdf):
     assert any("OFF_PAGE" in r for r in out.verdict.reasons) or "OFF_PAGE" in out.verdict.rules, out.verdict.reasons
 
 
-def test_zerowidth_flagged(zerowidth_pdf):
+def test_zerowidth_not_flagged(zerowidth_pdf):
+    """Middle dots (from zero-width chars converted by PyMuPDF) should NOT flag ZERO_WIDTH.
+    
+    PyMuPDF converts all zero-width chars (ZWSP, ZWNJ, ZWJ, BOM) to middle dot (·)
+    during text extraction. Since we can't distinguish true zero-width from legitimate
+    middle dots in the extracted text, we no longer flag middle dots to avoid false
+    positives on clean resumes with bullet points/separators.
+    """
     out = _run(zerowidth_pdf)
-    assert any("ZERO_WIDTH" in r for r in out.verdict.reasons) or "ZERO_WIDTH" in out.verdict.rules, out.verdict.reasons
+    assert out.verdict.status == "CLEAN", out.verdict.reasons
+    assert "ZERO_WIDTH" not in out.verdict.rules
+    assert not any("ZERO_WIDTH" in r for r in out.verdict.reasons)
 
 
 def test_white_on_white_not_visible(white_on_white_pdf):

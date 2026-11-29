@@ -9,7 +9,7 @@ import pymupdf
 
 from app.config import config
 
-ZERO_WIDTH = "\u200b\u200c\u200d\ufeff\u00b7"
+ZERO_WIDTH = "\u200b\u200c\u200d\ufeff"
 BIDI_MARKS = "\u200e\u200f"
 TAG_START = 0xE0000
 TAG_END = 0xE0FFF

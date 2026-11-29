@@ -149,7 +149,7 @@ def compute_verdict(
     """3.10 Verdict: strong injection => QUARANTINE. Weighted score > threshold => REVIEW.
     flags: list of (rule_id, evidence, severity[, page]). Uses RULES registry weights
     with fallback to the weights parameter. Hard rules trigger immediate QUARANTINE."""
-    from app.schemas import Verdict
+    from app.schemas import Verdict, Finding
     from collections import Counter
 
     # Aggregate per (rule_id, page) with caps
@@ -158,6 +158,7 @@ def compute_verdict(
     score = 0.0
     rules = []
     reasons = []
+    findings = []
 
     # Check hard rules first
     for flag in flags:
@@ -166,12 +167,19 @@ def compute_verdict(
         if rule_entry and rule_entry[3]:  # hard rule
             status = "QUARANTINE"
             reasons.insert(0, f"HARD_RULE: {rule_id}")
-            return Verdict(status=status, score=10.0, rules=[rule_id], reasons=reasons)
+            # Add finding for hard rule
+            page = flag[3] if len(flag) > 3 else None
+            severity_raw = flag[2] if len(flag) > 2 else "High"
+            severity = severity_raw.capitalize() if severity_raw else "High"
+            evidence = flag[1] if len(flag) > 1 else ""
+            findings.append(Finding(rule_id=rule_id, evidence=evidence, severity=severity, page=page))
+            return Verdict(status=status, score=10.0, rules=[rule_id], reasons=reasons, findings=findings)
 
     # Strong injection => immediate QUARANTINE (hard rule equivalent)
     if strong_injection:
         status = "QUARANTINE"
-        return Verdict(status=status, score=10.0, rules=["INJECTION_STRONG"], reasons=["INJECTION_STRONG: strong injection pattern detected"])
+        findings.append(Finding(rule_id="INJECTION_STRONG", evidence="strong injection pattern detected", severity="High", page=None))
+        return Verdict(status=status, score=10.0, rules=["INJECTION_STRONG"], reasons=["INJECTION_STRONG: strong injection pattern detected"], findings=findings)
 
     # Count flags per rule_id (after aggregation)
     rule_counts = Counter(flag[0] for flag in flags)
@@ -192,6 +200,12 @@ def compute_verdict(
         for flag in flags:
             if flag[0] == rule_id:
                 reasons.append(f"{rule_id}: {flag[1] if len(flag) > 1 else ''}")
+                # Add finding for this rule
+                page = flag[3] if len(flag) > 3 else None
+                severity_raw = flag[2] if len(flag) > 2 else "Medium"
+                severity = severity_raw.capitalize() if severity_raw else "Medium"
+                evidence = flag[1] if len(flag) > 1 else ""
+                findings.append(Finding(rule_id=rule_id, evidence=evidence, severity=severity, page=page))
                 break
 
     # Add threshold reason
@@ -223,7 +237,16 @@ def compute_verdict(
         else:
             reasons = unique_rule_reasons
 
-    return Verdict(status=status, score=round(score, 2), rules=rules, reasons=reasons)
+    # Deduplicate findings by rule_id (keep first occurrence)
+    seen_finding_rules = set()
+    unique_findings = []
+    for f in findings:
+        if f.rule_id not in seen_finding_rules:
+            seen_finding_rules.add(f.rule_id)
+            unique_findings.append(f)
+    findings = unique_findings
+
+    return Verdict(status=status, score=round(score, 2), rules=rules, reasons=reasons, findings=findings)
 
 
 def build_clean_text(matched: List[MatchedWord], ocr_only: List[OcrBox]) -> str:

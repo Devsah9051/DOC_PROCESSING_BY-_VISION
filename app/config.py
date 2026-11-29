@@ -45,6 +45,7 @@ class Config:
     heading_size_ratio: float = 1.2
     gap_ratio: float = 1.5
     structure_proposer_enabled: bool = False
+    structure_content_tree_enabled: bool = False
     # Stage 5 normalisation (Section 9)
     normalise_jd_enabled: bool = False
     negative_pairs: List[List[str]] = field(default_factory=list)
@@ -117,10 +118,11 @@ class Config:
             audit_rate=float(data.get("audit_rate", 0.05)),
             injection=data.get("injection", {}),
             tiny_font_max_pt=float(data.get("tiny_font_max_pt", 6.0)),
-            structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
+structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
             heading_size_ratio=float(data.get("heading_size_ratio", 1.2)),
             gap_ratio=float(data.get("gap_ratio", 1.5)),
             structure_proposer_enabled=bool(data.get("structure_proposer_enabled", False)),
+            structure_content_tree_enabled=bool(data.get("structure_content_tree_enabled", False)),
             normalise_jd_enabled=bool(data.get("normalise_jd_enabled", False)),
             negative_pairs=data.get("negative_pairs", []),
             verifier_enabled=bool(data.get("verifier_enabled", False)),

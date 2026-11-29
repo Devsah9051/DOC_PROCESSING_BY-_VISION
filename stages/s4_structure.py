@@ -264,6 +264,86 @@ class StructureResult:
     track: str                             # "resume" or "job_description"
     lines: List[Line] = field(default_factory=list)  # line-level structure (Section 8.8)
     proposer: Optional[Dict] = None          # §8.7 proposer agreement (when structure_proposer_enabled)
+    content_tree: Optional[Dict] = None      # §8.9 content tree (when structure_content_tree_enabled)
+
+
+# ---------------------------------------------------------------------------
+# Content Tree dataclasses (§8.9)
+# ---------------------------------------------------------------------------
+@dataclass
+class PersonalInfo:
+    """Personal/contact information extracted from the contact section."""
+    name: Optional[str] = None
+    title: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    location: Optional[str] = None
+    links: List[str] = field(default_factory=list)
+
+
+@dataclass
+class SkillCategory:
+    """A category of skills with items."""
+    category: str
+    items: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ExperienceEntry:
+    """A single work experience entry."""
+    org: Optional[str] = None
+    role: Optional[str] = None
+    start: Optional[date] = None
+    end: Optional[date] = None
+    duration: Optional[str] = None
+    technologies: List[str] = field(default_factory=list)
+    work: List[str] = field(default_factory=list)
+    achievements: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ProjectEntry:
+    """A single project entry."""
+    name: Optional[str] = None
+    role: Optional[str] = None
+    start: Optional[date] = None
+    end: Optional[date] = None
+    technologies: List[str] = field(default_factory=list)
+    work: List[str] = field(default_factory=list)
+    achievements: List[str] = field(default_factory=list)
+    links: List[str] = field(default_factory=list)
+
+
+@dataclass
+class EducationEntry:
+    """A single education entry."""
+    institution: Optional[str] = None
+    degree: Optional[str] = None
+    field: Optional[str] = None
+    start: Optional[date] = None
+    end: Optional[date] = None
+    score: Optional[str] = None
+
+
+@dataclass
+class CertificationEntry:
+    """A single certification entry."""
+    name: Optional[str] = None
+    issuer: Optional[str] = None
+    date: Optional[date] = None
+    credential_id: Optional[str] = None
+    url: Optional[str] = None
+
+
+@dataclass
+class ContentTree:
+    """Structured content tree (§8.9). Populated when structure_content_tree_enabled=true."""
+    personal: PersonalInfo = field(default_factory=PersonalInfo)
+    skills: List[SkillCategory] = field(default_factory=list)
+    experience: List[ExperienceEntry] = field(default_factory=list)
+    projects: List[ProjectEntry] = field(default_factory=list)
+    education: List[EducationEntry] = field(default_factory=list)
+    certifications: List[CertificationEntry] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -499,7 +579,7 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
 
     current: Optional[SchemaSection] = None
 
-    for line in lines:
+    for line_idx, line in enumerate(lines):
         # Check if this line matches a canonical section alias
         text_l = line.text.strip().lower()
         canonical = _ALIAS_TO_CANONICAL.get(text_l)
@@ -539,8 +619,8 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
             current = SchemaSection(
                 name=section_name,
                 text=line.text,
-                start_line=0,
-                end_line=0,
+                start_line=line_idx,
+                end_line=line_idx,
                 heading_line_id=line.word_ids[0] if line.word_ids else None,
                 line_class=line.line_class if is_section_header else "BODY",
             )
@@ -552,7 +632,7 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
             # Append to current section
             if current is not None:
                 current.text += " " + line.text
-                current.end_line = 0  # placeholder
+                current.end_line = line_idx
                 if line.word_ids:
                     current.word_ids.extend(line.word_ids)
                     # Extend bbox
@@ -577,8 +657,253 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
 
 
 # ---------------------------------------------------------------------------
-# Main extraction
+# §8.9 Content Tree extraction (behind structure_content_tree_enabled)
 # ---------------------------------------------------------------------------
+def _build_content_tree(
+    sections: List[SchemaSection],
+    fields: List[SchemaField],
+    date_intervals: List[DateInterval],
+    lines: List[Line],
+    word_records,
+    track: str,
+) -> ContentTree:
+    """Build structured content tree from extracted sections and fields (§8.9).
+
+    Only runs when config.structure_content_tree_enabled=True.
+    """
+    import re
+    from collections import defaultdict
+
+    # Build word index for text lookups
+    index = WordIndex(word_records)
+
+    content = ContentTree()
+
+    # ------------------------------------------------------------------
+    # Personal info (from contact section + fields)
+    # ------------------------------------------------------------------
+    contact_section = next((s for s in sections if s.name == "contact"), None)
+    if contact_section:
+        contact_text = contact_section.text
+        # Extract name from first line if it looks like a name
+        first_line = contact_text.strip().split('\n')[0] if contact_text.strip() else ""
+        words = first_line.split()
+        # Heuristic: 2-3 words, title case, no digits/special chars = likely name
+        if len(words) in (2, 3) and all(w.istitle() for w in words) and not any(c.isdigit() for c in first_line):
+            content.personal.name = first_line
+
+    # Populate from fields
+    for field in fields:
+        if field.name == "email":
+            content.personal.email = field.value
+        elif field.name == "phone":
+            content.personal.phone = field.value
+        elif field.name in ("linkedin", "github", "url"):
+            content.personal.links.append(field.value)
+        elif field.name == "location":
+            content.personal.location = field.value
+
+    # ------------------------------------------------------------------
+    # Skills (from skills section)
+    # ------------------------------------------------------------------
+    skills_section = next((s for s in sections if s.name == "skills"), None)
+    if skills_section:
+        skills_text = skills_section.text
+        # Split by common delimiters
+        skills = re.split(r'[,;•\n]+', skills_text)
+        # Group by category if there are headers like "Languages:", "Frameworks:"
+        current_category = "Technical Skills"
+        for skill in skills:
+            skill = skill.strip()
+            if not skill:
+                continue
+            # Check if this looks like a category header
+            if skill.endswith(':') and len(skill) < 30:
+                current_category = skill.rstrip(':')
+            else:
+                # Find or create category
+                cat = next((c for c in content.skills if c.category == current_category), None)
+                if not cat:
+                    cat = SkillCategory(category=current_category)
+                    content.skills.append(cat)
+                cat.items.append(skill)
+
+    # ------------------------------------------------------------------
+    # Experience (from experience section)
+    # ------------------------------------------------------------------
+    exp_section = next((s for s in sections if s.name == "experience"), None)
+    if exp_section:
+        exp_text = exp_section.text
+        # Split into entries by date ranges or org/role patterns
+        # This is a simplified heuristic
+        lines_exp = [l.strip() for l in exp_text.split('\n') if l.strip()]
+        current_entry = None
+        for line in lines_exp:
+            # Check if line has a date range (start - end)
+            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
+            if date_match:
+                if current_entry:
+                    content.experience.append(current_entry)
+                start_raw = date_match.group(1)
+                end_raw = date_match.group(2)
+                start = _parse_date_cached(start_raw)
+                end = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
+                is_present = end_raw.lower() == 'present'
+                
+                # Extract org/role from line before date
+                before_date = line[:date_match.start()].strip()
+                parts = [p.strip() for p in before_date.split('|')]
+                org = parts[0] if parts else None
+                role = parts[1] if len(parts) > 1 else None
+                
+                current_entry = ExperienceEntry(
+                    org=org,
+                    role=role,
+                    start=start,
+                    end=end,
+                    is_present=is_present,
+                )
+            elif current_entry:
+                # Append to current entry - check if it's tech, work, or achievement
+                if re.search(r'\b(tech|stack|language|framework|tool)\b', line, re.IGNORECASE):
+                    techs = re.split(r'[,;•]+', line)
+                    current_entry.technologies.extend([t.strip() for t in techs if t.strip()])
+                elif line.startswith(('•', '-', '*', '●')):
+                    current_entry.work.append(line.lstrip('•-*● ').strip())
+                elif any(kw in line.lower() for kw in ['achiev', 'improv', 'increas', 'reduc', 'deliver', 'led', 'built']):
+                    current_entry.achievements.append(line.strip())
+                else:
+                    current_entry.work.append(line.strip())
+        
+        if current_entry:
+            content.experience.append(current_entry)
+
+    # ------------------------------------------------------------------
+    # Projects (from projects section)
+    # ------------------------------------------------------------------
+    proj_section = next((s for s in sections if s.name == "projects"), None)
+    if proj_section:
+        proj_text = proj_section.text
+        lines_proj = [l.strip() for l in proj_text.split('\n') if l.strip()]
+        current_proj = None
+        for line in lines_proj:
+            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
+            if date_match and current_proj is None:
+                start_raw = date_match.group(1)
+                end_raw = date_match.group(2)
+                start = _parse_date_cached(start_raw)
+                end = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
+                is_present = end_raw.lower() == 'present'
+                
+                # Project name from line before date
+                name_part = line[:date_match.start()].strip().rstrip('|•-')
+                current_proj = ProjectEntry(
+                    name=name_part,
+                    start=start,
+                    end=end,
+                    is_present=is_present,
+                )
+            elif current_proj:
+                if re.search(r'\b(tech|stack|language|framework|tool)\b', line, re.IGNORECASE):
+                    techs = re.split(r'[,;•]+', line)
+                    current_proj.technologies.extend([t.strip() for t in techs if t.strip()])
+                elif line.startswith(('•', '-', '*', '●')):
+                    current_proj.work.append(line.lstrip('•-*● ').strip())
+                elif any(kw in line.lower() for kw in ['achiev', 'improv', 'increas', 'reduc', 'deliver', 'led', 'built']):
+                    current_proj.achievements.append(line.strip())
+                elif not current_proj.role and len(line) < 80:
+                    # Might be role
+                    current_proj.role = line
+        
+        if current_proj:
+            content.projects.append(current_proj)
+
+    # ------------------------------------------------------------------
+    # Education (from education section)
+    # ------------------------------------------------------------------
+    edu_section = next((s for s in sections if s.name == "education"), None)
+    if edu_section:
+        edu_text = edu_section.text
+        lines_edu = [l.strip() for l in edu_text.split('\n') if l.strip()]
+        for line in lines_edu:
+            # Look for degree, institution, date
+            degree = None
+            institution = None
+            field = None
+            start = None
+            end = None
+            score = None
+            
+            # Extract date range
+            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
+            if date_match:
+                start = _parse_date_cached(date_match.group(1))
+                end = _parse_date_cached(date_match.group(2)) if date_match.group(2).lower() != 'present' else None
+            
+            # Heuristics for degree/institution
+            parts = [p.strip() for p in line.split('|')]
+            if len(parts) >= 2:
+                institution = parts[0]
+                degree = parts[1]
+            elif len(parts) == 1:
+                # Try to split by comma
+                comma_parts = [p.strip() for p in parts[0].split(',')]
+                if len(comma_parts) >= 2:
+                    institution = comma_parts[0]
+                    degree = comma_parts[1]
+                else:
+                    institution = parts[0]
+            
+            # Look for CGPA/GPA/score
+            score_match = re.search(r'(CGPA|GPA|score)[: ]*([\d.]+)', line, re.IGNORECASE)
+            if score_match:
+                score = score_match.group(2)
+            
+            content.education.append(EducationEntry(
+                institution=institution,
+                degree=degree,
+                field=field,
+                start=start,
+                end=end,
+                score=score,
+            ))
+
+    # ------------------------------------------------------------------
+    # Certifications (from certifications section)
+    # ------------------------------------------------------------------
+    cert_section = next((s for s in sections if s.name == "certifications"), None)
+    if cert_section:
+        cert_text = cert_section.text
+        lines_cert = [l.strip() for l in cert_text.split('\n') if l.strip()]
+        for line in lines_cert:
+            # Look for name, issuer, date
+            name = None
+            issuer = None
+            cert_date = None
+            
+            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b', line)
+            if date_match:
+                cert_date = _parse_date_cached(date_match.group(1))
+            
+            parts = [p.strip() for p in line.split('|')]
+            if len(parts) >= 2:
+                name = parts[0]
+                issuer = parts[1]
+            elif len(parts) == 1:
+                comma_parts = [p.strip() for p in parts[0].split(',')]
+                if len(comma_parts) >= 2:
+                    name = comma_parts[0]
+                    issuer = comma_parts[1]
+                else:
+                    name = parts[0]
+            
+            content.certifications.append(CertificationEntry(
+                name=name,
+                issuer=issuer,
+                date=cert_date,
+            ))
+
+    return content
 def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None) -> StructureResult:
     """Extract structured data from clean text + word records.
 
@@ -1048,6 +1373,9 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
 
     ledger_entry("rule_flags", {"count": len(rule_flags), "flags": rule_flags})
 
+    # Add sections_extracted ledger entry
+    ledger_entry("sections_extracted", {"count": len(sections), "names": [s.name for s in sections]})
+
     # ------------------------------------------------------------------
     # §8.7 Optional proposer with agreement gate (behind structure_proposer_enabled)
     # ------------------------------------------------------------------
@@ -1069,9 +1397,17 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     # Upgrade conservation ledger to line/char-level (placed vs unplaced)
     # ------------------------------------------------------------------
     total_chars = sum(len(s.text) for s in sections)
-    placed_chars = sum(
-        len(l.text) for l in lines if l.line_class != "PAGE_FURNITURE"
-    ) if config.structure_layout_enabled else total_chars
+    if config.structure_layout_enabled:
+        # Count chars in lines that are placed in sections (excluding PAGE_FURNITURE)
+        placed_chars = sum(
+            len(l.text) for l in lines 
+            if l.line_class != "PAGE_FURNITURE" and l.word_ids
+        )
+        # Ensure placed_chars <= total_chars (some lines may not be in sections)
+        placed_chars = min(placed_chars, total_chars)
+    else:
+        # Fallback: all text is considered placed
+        placed_chars = total_chars
     unplaced_chars = max(0, total_chars - placed_chars)
     ledger_entry("conservation_line_char_level", {
         "total_chars": total_chars,
@@ -1079,6 +1415,20 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         "unplaced_chars": unplaced_chars,
         "line_count": len(lines),
     })
+
+    # ------------------------------------------------------------------
+    # §8.9 Content tree (when structure_content_tree_enabled)
+    # ------------------------------------------------------------------
+    content_tree = None
+    if config.structure_content_tree_enabled:
+        content_tree = _build_content_tree(
+            sections=sections,
+            fields=fields,
+            date_intervals=date_intervals,
+            lines=lines,
+            word_records=word_records,
+            track=track,
+        )
 
     # ------------------------------------------------------------------
     # Seal: record_root + pii_ref
@@ -1119,6 +1469,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             }
             for l in lines
         ],
+        "content_tree": content_tree.model_dump() if content_tree else None,
     }
     record_root = record_hash(record_payload)
 
@@ -1146,6 +1497,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         track=track,
         lines=lines,
         proposer=proposer,
+        content_tree=content_tree.model_dump() if content_tree else None,
     )
 
 

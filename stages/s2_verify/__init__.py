@@ -264,7 +264,7 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
 
     strong, weak = scan_injection_sources(doc, all_injection_texts)
     if strong:
-        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "critical", None))
+        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "high", None))
 
     # Aggregate per (rule, page) with caps before computing verdict
     flags = aggregate_flags(flags)
@@ -409,7 +409,7 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
 
     strong, weak = scan_injection_sources(doc, all_injection_texts)
     if strong:
-        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "critical", None))
+        flags.append(("INJECTION_STRONG", "strong injection pattern detected", "high", None))
 
     # Aggregate per (rule, page) with caps before computing verdict
     flags = aggregate_flags(flags)
