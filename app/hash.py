@@ -64,6 +64,14 @@ def idem_hash(version_id: str, parser_build_id: str) -> str:
     return domain_hash("idem", f"{version_id}:{parser_build_id}")
 
 
+def _taxonomy_version_safe() -> str:
+    try:
+        from stages.s5_normalise import taxonomy_version
+        return taxonomy_version()
+    except Exception:
+        return ""
+
+
 def parser_build_id(cfg) -> str:
     """Domain hash of every config value that affects parsing output (P1-9).
 
@@ -86,6 +94,7 @@ def parser_build_id(cfg) -> str:
             "proposer": bool(getattr(cfg, "structure_proposer_enabled", False)),
             "verdict_feed": bool(getattr(cfg, "structure_flags_feed_verdict", False)),
         },
+        "taxonomy": _taxonomy_version_safe(),
         "normalise": {
             "jd": bool(getattr(cfg, "normalise_jd_enabled", False)),
             "negative_pairs": sorted([sorted(p) for p in (getattr(cfg, "negative_pairs", []) or [])]),

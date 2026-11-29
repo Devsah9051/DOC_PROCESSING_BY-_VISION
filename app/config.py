@@ -12,7 +12,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "confi
 
 @dataclass
 class Config:
-    pipeline_version: str = "1.1.0"
+    pipeline_version: str = "1.2.0"
     rules_version: str = "1.0.0"
     dpi: int = 150
     max_bytes: int = 10_000_000
@@ -98,7 +98,7 @@ class Config:
                 data = yaml.safe_load(f) or {}
         weights = data.get("weights", {})
         return cls(
-            pipeline_version=str(data.get("pipeline_version", "1.1.0")),
+            pipeline_version=str(data.get("pipeline_version", "1.2.0")),
             rules_version=str(data.get("rules_version", "1.0.0")),
             dpi=int(data.get("dpi", 150)),
             max_bytes=int(data.get("max_bytes", 10_000_000)),

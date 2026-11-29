@@ -16,12 +16,12 @@ from app.schemas import (
     Phase1Output, Verdict, FileState, Finding, Status,
     IntakeOutcome, BlockRecord, SanitizedArtifact, ScanFinding,
 )
-from app.seal import seal_fields
+from app.seal import seal_fields, seals_key_id, signer_key_id
 from stages.s1_intake import intake, Stage1Error
 from stages.s2_verify import verify_pages, verify_pages_async
 from stages.s3_govern import govern_pre, govern_post
-from stages.s4_structure import extract_structure, StructureResult
-from stages.s5_normalise import load_taxonomy, normalise_tokens, build_output, write_cache, skill_candidates
+from stages.s4_structure import extract_structure, StructureResult, as_of_from_uploaded_at, CONFIDENCE_MODEL
+from stages.s5_normalise import raw_roles, taxonomy_version, load_taxonomy, normalise_tokens, build_output, write_cache, skill_candidates
 
 
 def _now_ms() -> float:
@@ -361,6 +361,8 @@ def _seal_early_exit(out: Phase1Output, versions: dict) -> Phase1Output:
     """Canonical seal recipe for every early-exit output (ADR-038):
     report_hash = norm_hash(model_dump minus signature/report_hash/timings_ms),
     signature over the real file_state hash."""
+    if seals_key_id(versions):  # pipeline_version >= 1.2.0: key id sealed (ADR-040)
+        out.seal_key_id = signer_key_id()
     out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
     fs_hash = state_hash(out.file_state.model_dump() if out.file_state else {})
     out.signature = seal_fields(out.report_hash, fs_hash, versions)
@@ -590,6 +592,8 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
 
     # ---- Stage 4: Structure (clean_text words only) ----
     downstream_words = _clean_words(matched, ocr_only)
+    _as_of_d = as_of_from_uploaded_at(ctx.uploaded_at)
+    as_of_iso = _as_of_d.isoformat() if _as_of_d else None
     t0 = _now_ms()
     try:
         structure_result = extract_structure(
@@ -598,6 +602,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             track=ctx.track,
             uploaded_at=ctx.uploaded_at,
             flag_records=_flag_words(matched),
+            as_of=as_of_iso,
         )
         record("stage4_structure", t0)
     except Exception as exc:
@@ -639,10 +644,13 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             raw_sha256=sha256,
             sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None,
             normalised_tokens=skills,
-            taxonomy_version=config.rules_version,
+            taxonomy_version=taxonomy_version(),
             negative_pairs_applied=config.negative_pairs,
             unmapped_rate=unmapped_rate,
             invariants=invariants,
+            as_of=as_of_iso,
+            confidence_model=CONFIDENCE_MODEL if (structure_result.content_tree or None) else None,
+            normalised_roles=raw_roles(structure_result),
         )
 
         _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched, sanitized_artifact)

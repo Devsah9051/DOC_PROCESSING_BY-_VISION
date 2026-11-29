@@ -1,4 +1,4 @@
-pipeline_version: "1.1.0"  # 1.1.0: canonical early-exit seal recipe (ADR-038)
+pipeline_version: "1.2.0"  # 1.2.0: as_of / seal key id / typed-entry attestation (ADR-040); 1.1.0: canonical early-exit seal (ADR-038)
 rules_version: "1.0.0"
 
 # intake

@@ -136,6 +136,11 @@ class Phase1Output(BaseModel):
     unmapped_rate: Optional[float] = None
     invariants: Optional[Dict] = None
     normalised_tokens: List[Dict] = []  # §9 canonical skills (attested in report_hash)
+    # ---- pipeline_version >= 1.2.0 (ADR-040), all attested in report_hash ----
+    as_of: Optional[str] = None            # ISO date used for R8, "Present" and entry durations
+    seal_key_id: Optional[str] = None      # first 16 hex of sha256(public key); also in the signed payload
+    confidence_model: Optional[str] = None  # content-tree confidence formula id ("v1")
+    normalised_roles: List[Dict] = []      # roles kept RAW (status UNMAPPED: no role taxonomy)
 
 
 class IntakeResult(BaseModel):

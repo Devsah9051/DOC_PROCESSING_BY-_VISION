@@ -433,6 +433,16 @@ def _union_bbox(a: List[float], b: List[float]) -> List[float]:
     return [min(x[0] for x in boxes), min(x[1] for x in boxes), max(x[2] for x in boxes), max(x[3] for x in boxes)]
 
 
+def as_of_from_uploaded_at(uploaded_at) -> Optional[date]:
+    """The upload's as_of date (local calendar date of the upload time)."""
+    if not uploaded_at:
+        return None
+    try:
+        return datetime.fromtimestamp(uploaded_at).date()
+    except Exception:
+        return None
+
+
 def _parse_iso(value) -> Optional[date]:
     if not value:
         return None
@@ -1681,7 +1691,291 @@ def _manipulation_flags_for_word(wr) -> List[ManipulationFlag]:
     return out
 
 
-def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None, flag_records=None) -> StructureResult:
+
+# ---------------------------------------------------------------------------
+# ADR-040: typed-entry attestation (per-field provenance, completeness,
+# multi-page spans, versioned confidence, word-level traceability)
+# ---------------------------------------------------------------------------
+CONFIDENCE_MODEL = "v1"
+
+# Required fields per entry type -> completeness COMPLETE | PARTIAL
+REQUIRED_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "experience": ("org", "role", "start"),
+    "projects": ("name",),
+    "education": ("institution", "degree"),
+    "certifications": ("name",),
+}
+# Scalar text fields traced per entry type (lists are traced item by item)
+_TEXT_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "experience": ("org", "role"),
+    "projects": ("name", "role"),
+    "education": ("institution", "degree", "field", "score"),
+    "certifications": ("name", "issuer", "credential_id", "url"),
+}
+_LIST_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "experience": ("technologies", "work", "achievements"),
+    "projects": ("technologies", "work", "achievements", "links"),
+}
+_DATE_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "experience": ("start", "end"),
+    "projects": ("start", "end"),
+    "education": ("start", "end"),
+    "certifications": ("date",),
+}
+
+
+def _round_bbox(b) -> List[float]:
+    return [round(float(v), 1) for v in b]
+
+
+def spans_for(word_ids: List[str], by_id: Dict[str, object]) -> List[Dict]:
+    """One {page, bbox} per page (bbox = rounded union of that page's words).
+    A union bbox never crosses pages."""
+    pages: Dict[int, List[float]] = {}
+    order: List[int] = []
+    for wid in word_ids:
+        w = by_id.get(wid)
+        if w is None or len(getattr(w, "bbox", []) or []) < 4:
+            continue
+        pg = int(getattr(w, "page", 1) or 0)
+        b = list(w.bbox)
+        if pg not in pages:
+            pages[pg] = list(b)
+            order.append(pg)
+        else:
+            u = pages[pg]
+            pages[pg] = [min(u[0], b[0]), min(u[1], b[1]), max(u[2], b[2]), max(u[3], b[3])]
+    return [{"page": pg, "bbox": _round_bbox(pages[pg])} for pg in order]
+
+
+class _SectionTracer:
+    """Maps strings back to exact words of ONE section (ADR-037 exact-word rule)."""
+
+    def __init__(self, words, line_of: Dict[str, int]):
+        self.words = [w for w in words if WordIndex._key(w.text)]
+        self.keys = [WordIndex._key(w.text) for w in self.words]
+        self.line_of = line_of
+        self.used: Set[str] = set()
+
+    def trace(self, text: str) -> Tuple[List[str], bool]:
+        """(word_ids, verbatim): verbatim = contiguous exact match on ONE line."""
+        parts = [WordIndex._key(p) for p in str(text or "").split()]
+        parts = [p for p in parts if p]
+        if not parts:
+            return [], False
+        n = len(parts)
+        best = None
+        for i in range(0, len(self.keys) - n + 1):
+            if self.keys[i:i + n] != parts:
+                continue
+            ids = [w.word_id for w in self.words[i:i + n]]
+            fresh = not any(x in self.used for x in ids)
+            if best is None or (fresh and not best[1]):
+                best = (ids, fresh)
+                if fresh:
+                    break
+        if best is not None:
+            ids = best[0]
+            self.used.update(ids)
+            one_line = len({self.line_of.get(x) for x in ids}) == 1
+            return ids, one_line
+        # scattered: each part's first exact occurrence, in order
+        ids: List[str] = []
+        pos = 0
+        for part in parts:
+            hit = None
+            for j in range(pos, len(self.keys)):
+                if self.keys[j] == part:
+                    hit = j
+                    break
+            if hit is None:
+                return [], False
+            ids.append(self.words[hit].word_id)
+            pos = hit + 1
+        self.used.update(ids)
+        return ids, False
+
+
+def _months_between(a: date, b: date) -> int:
+    return max(0, (b.year - a.year) * 12 + (b.month - a.month))
+
+
+def entry_confidence(required_ratio: float, stated_ratio: float, traced_ratio: float) -> float:
+    """Confidence model v1 (ADR-040): deterministic heuristic score in [0,1],
+    NOT a probability: 0.5*required + 0.3*stated + 0.2*traced, 2 decimals."""
+    c = 0.5 * required_ratio + 0.3 * stated_ratio + 0.2 * traced_ratio
+    return round(min(1.0, max(0.0, c)), 2)
+
+
+def _attest_content_tree(tree: Dict, sections, lines, word_records, date_intervals,
+                         as_of_date: Optional[date], track: str) -> Dict:
+    """Add provenance / completeness / spans / confidence / word_ids to the
+    content tree (resume track only; job_description trees are unchanged)."""
+    if not tree or track != "resume":
+        return tree
+    by_id = {w.word_id: w for w in word_records}
+    line_of: Dict[str, int] = {}
+    for li, ln in enumerate(lines):
+        for wid in ln.word_ids:
+            line_of[wid] = li
+
+    def _section_words(name: str):
+        ids: List[str] = []
+        for sec in sections:
+            if sec.name != name:
+                continue
+            if lines:
+                for li in range(sec.start_line, min(sec.end_line, len(lines) - 1) + 1):
+                    ids.extend(lines[li].word_ids)
+            else:
+                ids.extend(sec.word_ids)
+        return [by_id[i] for i in ids if i in by_id]
+
+    tracers: Dict[str, _SectionTracer] = {}
+
+    def _tracer(name: str) -> _SectionTracer:
+        if name not in tracers:
+            tracers[name] = _SectionTracer(_section_words(name), line_of)
+        return tracers[name]
+
+    def _uniq(ids: List[str]) -> List[str]:
+        seen: Set[str] = set()
+        return [i for i in ids if not (i in seen or seen.add(i))]
+
+    # -------- typed entries --------
+    for etype in ("experience", "projects", "education", "certifications"):
+        tr = _tracer(etype)
+        sec_ids = {w.word_id for w in tr.words}
+        for entry in tree.get(etype) or []:
+            fprov: Dict[str, str] = {}
+            frefs: Dict[str, List[str]] = {}
+            all_ids: List[str] = []
+            text_fields = 0
+            traced_fields = 0
+            for f in _TEXT_FIELDS.get(etype, ()):
+                val = entry.get(f)
+                if not val:
+                    continue
+                text_fields += 1
+                ids, verbatim = tr.trace(val)
+                if ids:
+                    traced_fields += 1
+                frefs[f] = ids
+                all_ids += ids
+                stated = bool(ids) and verbatim
+                if f == "role" and stated:
+                    # role is a heuristic split unless it is its own line
+                    li = line_of.get(ids[0])
+                    stated = li is not None and len(lines[li].word_ids) == len(ids)
+                fprov[f] = "STATED" if stated else "DERIVED"
+            for f in _LIST_FIELDS.get(etype, ()):
+                items = entry.get(f) or []
+                if not items:
+                    continue
+                ids_f: List[str] = []
+                ok = True
+                for item in items:
+                    text_fields += 1
+                    ids, verbatim = tr.trace(item)
+                    if ids:
+                        traced_fields += 1
+                    ok = ok and bool(ids) and verbatim
+                    ids_f += ids
+                frefs[f] = ids_f
+                all_ids += ids_f
+                fprov[f] = "STATED" if ok else "DERIVED"
+            # dates: STATED when the matching interval sits on the entry's
+            # header line, DERIVED when bound from another line / not found
+            date_ids: List[str] = []
+            for f in _DATE_FIELDS.get(etype, ()):
+                if not entry.get(f) and not (f == "end" and entry.get("is_present")):
+                    continue
+                hit = None
+                for di in date_intervals:
+                    if di.word_ids and set(di.word_ids) <= sec_ids and (
+                        di.start == entry.get(f) or (f == "end" and di.end == entry.get(f))
+                        or (f == "end" and entry.get("is_present") and di.is_present
+                            and di.start == entry.get("start"))
+                    ):
+                        hit = di
+                        break
+                head_lines = {line_of.get(i) for i in (frefs.get("org") or frefs.get("name")
+                                                       or frefs.get("institution") or [])}
+                if hit is not None:
+                    date_ids += list(hit.word_ids)
+                    same = bool(head_lines) and line_of.get(hit.word_ids[0]) in head_lines
+                    fprov[f] = "STATED" if same else "DERIVED"
+                else:
+                    fprov[f] = "DERIVED"
+            if date_ids:
+                frefs["dates"] = _uniq(date_ids)
+                all_ids += date_ids
+            # duration (experience/projects): DERIVED from start..end|as_of
+            if etype in ("experience", "projects"):
+                s_d = _parse_iso(entry.get("start"))
+                e_d = as_of_date if entry.get("is_present") else _parse_iso(entry.get("end"))
+                if s_d and e_d and e_d >= s_d:
+                    m = _months_between(s_d, e_d)
+                    entry["duration_months"] = m
+                    entry["duration"] = f"{m // 12}y {m % 12}m"
+                    fprov["duration"] = "DERIVED"
+                else:
+                    entry["duration_months"] = None
+            req = REQUIRED_FIELDS.get(etype, ())
+            present = [f for f in req if entry.get(f)]
+            completeness = "COMPLETE" if len(present) == len(req) else "PARTIAL"
+            key = [f for f in fprov if f != "duration"]
+            stated_ratio = (sum(1 for f in key if fprov[f] == "STATED") / len(key)) if key else 0.0
+            ids = _uniq(all_ids)
+            sp = spans_for(ids, by_id)
+            entry["word_ids"] = ids
+            entry["spans"] = sp
+            entry["page"] = sp[0]["page"] if sp else None
+            entry["field_refs"] = frefs
+            entry["field_provenance"] = fprov
+            entry["provenance"] = "DERIVED" if any(fprov.get(f) == "DERIVED" for f in key) else "STATED"
+            entry["completeness"] = completeness
+            entry["confidence"] = entry_confidence(
+                len(present) / len(req) if req else 1.0,
+                stated_ratio,
+                (traced_fields / text_fields) if text_fields else 0.0,
+            )
+
+    # -------- personal (contact section) --------
+    personal = tree.get("personal") or {}
+    if personal:
+        tr = _tracer("contact")
+        refs: Dict[str, Dict] = {}
+        for f in ("name", "title", "email", "phone", "location"):
+            val = personal.get(f)
+            if not val:
+                continue
+            ids, verbatim = tr.trace(val)
+            refs[f] = {"word_ids": ids, "spans": spans_for(ids, by_id),
+                       "provenance": "STATED" if ids and verbatim else "DERIVED"}
+        link_refs = []
+        for link in personal.get("links") or []:
+            ids, verbatim = tr.trace(link)
+            link_refs.append({"text": link, "word_ids": ids, "spans": spans_for(ids, by_id),
+                              "provenance": "STATED" if ids and verbatim else "DERIVED"})
+        personal["field_refs"] = refs
+        personal["link_refs"] = link_refs
+
+    # -------- skills (skills section) --------
+    tr = _tracer("skills")
+    for cat in tree.get("skills") or []:
+        cat_refs = []
+        for item in cat.get("items") or []:
+            ids, verbatim = tr.trace(item)
+            cat_refs.append({"text": item, "word_ids": ids, "spans": spans_for(ids, by_id),
+                             "provenance": "STATED" if ids and verbatim else "DERIVED"})
+        cat["item_refs"] = cat_refs
+
+    tree["confidence_model"] = CONFIDENCE_MODEL
+    return tree
+
+
+def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None, flag_records=None, as_of=None) -> StructureResult:
     """Extract structured data from clean text + word records.
 
     Optimizations over previous implementation:
@@ -1715,12 +2009,11 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     index = WordIndex(word_records)
 
     # Determine as_of date for "Present" handling
-    as_of_date: Optional[date] = None
-    if uploaded_at:
-        try:
-            as_of_date = datetime.fromtimestamp(uploaded_at).date()
-        except Exception:
-            pass
+    # as_of (ADR-040): explicit ISO date (sealed in Phase1Output.as_of) wins;
+    # else derived from uploaded_at. Never date.today().
+    as_of_date: Optional[date] = _parse_iso(as_of) if as_of else None
+    if as_of_date is None and uploaded_at:
+        as_of_date = as_of_from_uploaded_at(uploaded_at)
 
     # ------------------------------------------------------------------
     # Line building + section detection
@@ -2200,6 +2493,9 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             track=track,
             as_of_year=as_of_date.year if as_of_date else None,
         )
+    content_tree_dict = _attest_content_tree(
+        dataclasses.asdict(content_tree), sections, lines, word_records, date_intervals, as_of_date, track,
+    ) if content_tree else None
 
     # ------------------------------------------------------------------
     # Seal: record_root + pii_ref
@@ -2240,7 +2536,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             }
             for l in lines
         ],
-        "content_tree": dataclasses.asdict(content_tree) if content_tree else None,
+        "content_tree": content_tree_dict,
     }
     record_root = record_hash(record_payload)
 
@@ -2268,7 +2564,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         track=track,
         lines=lines,
         proposer=proposer,
-        content_tree=dataclasses.asdict(content_tree) if content_tree else None,
+        content_tree=content_tree_dict,
     )
 
 

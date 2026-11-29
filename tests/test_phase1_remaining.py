@@ -498,7 +498,9 @@ def _legacy_failed(version):
     from app.seal import seal_fields
     out = _failed_output("sha", "old", {})
     out.versions = {"pipeline_version": version, "rules_version": "1.0.0"}
-    out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+    # a genuinely old row was hashed by the old model: no 1.2.0 fields (ADR-040)
+    from app.verifier import V12_FIELDS
+    out.report_hash = hashlib.sha256(json_dumps(out.model_dump(exclude=V12_FIELDS)).encode()).hexdigest()
     out.signature = seal_fields(out.report_hash, "", out.versions)
     return out
 

@@ -12,7 +12,7 @@ from rapidfuzz import fuzz
 from app.config import config
 from app.db import cache_insert
 from app.hash import norm_hash, state_hash, parser_build_id
-from app.seal import seal_fields
+from app.seal import seal_fields, seals_key_id, signer_key_id
 from app.schemas import (
     Phase1Output, WordRecord, FileState, StructureResult,
 )
@@ -40,6 +40,43 @@ UNIT_PATTERNS = [
     (re.compile(r"^(\d+(?:\.\d+)?)\s*\$\b", re.I), "usd"),
     (re.compile(r"^(\d{4})\b"), "year"),
 ]
+
+
+def taxonomy_version(path: Path = None) -> str:
+    """Independent taxonomy version (ADR-040): the `version:` key of
+    config/taxonomy.yaml, else the first 12 hex of the file's sha256."""
+    import hashlib
+    path = path or TAXONOMY_PATH
+    raw = path.read_bytes()
+    try:
+        data = yaml.safe_load(raw) or {}
+        v = data.get("version") if isinstance(data, dict) else None
+        if v:
+            return str(v)
+    except Exception:
+        pass
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def raw_roles(structure_result) -> List[dict]:
+    """Roles are NOT normalised (no role taxonomy, ADR-040 option b): the Stage 4
+    raw value is kept verbatim with status UNMAPPED and its word ids."""
+    tree = getattr(structure_result, "content_tree", None) if structure_result else None
+    out: List[dict] = []
+    for etype in ("experience", "projects"):
+        for i, entry in enumerate((tree or {}).get(etype) or []):
+            role = entry.get("role")
+            if not role:
+                continue
+            out.append({
+                "raw": role,
+                "status": STATUS_UNMAPPED,
+                "entry_type": etype,
+                "entry_index": i,
+                "provenance": (entry.get("field_provenance") or {}).get("role"),
+                "word_ids": list((entry.get("field_refs") or {}).get("role") or []),
+            })
+    return out
 
 
 def load_taxonomy() -> dict:
@@ -288,6 +325,9 @@ def build_output(
     negative_pairs_applied: Optional[List[List[str]]] = None,
     unmapped_rate: Optional[float] = None,
     invariants: Optional[dict] = None,
+    as_of: Optional[str] = None,
+    confidence_model: Optional[str] = None,
+    normalised_roles: Optional[List[dict]] = None,
 ) -> Phase1Output:
     """6.2 Build Phase1Output with report_hash (stage5_root) and signature."""
     output = Phase1Output(
@@ -329,6 +369,13 @@ def build_output(
     output.unmapped_rate = unmapped_rate
     output.invariants = invariants
     output.normalised_tokens = list(normalised_tokens or [])
+    attest = None
+    if seals_key_id(versions):  # pipeline_version >= 1.2.0 (ADR-040)
+        output.as_of = as_of
+        output.seal_key_id = signer_key_id()
+        output.confidence_model = confidence_model
+        output.normalised_roles = list(normalised_roles or [])
+        attest = attest_fields(output)
 
     report_hash = compute_report_hash(
         sections=sections,
@@ -346,6 +393,7 @@ def build_output(
         negative_pairs_applied=output.negative_pairs_applied,
         unmapped_rate=output.unmapped_rate,
         invariants=output.invariants,
+        attest=attest,
     )
     output.report_hash = report_hash
     fs_hash = state_hash(file_state.model_dump() if file_state else {})
@@ -369,12 +417,20 @@ def compute_report_hash(
     negative_pairs_applied: Optional[List[List[str]]] = None,
     unmapped_rate: Optional[float] = None,
     invariants: Optional[dict] = None,
+    attest: Optional[dict] = None,
 ) -> str:
     """Compute stage5_root (report_hash) deterministically, excluding timings_ms.
+
+    attest (pipeline_version >= 1.2.0): as_of, seal_key_id, confidence_model,
+    normalised_roles. Omitted for older rows so they keep their recipe.
+
+    Stage 4 DateInterval / ManipulationFlag are canonical dicts from 1.2.0 on;
+    older rows were hashed over the dataclass repr and are recomputed that way.
 
     Includes ALL structure data and Stage 5 normalisation data so the seal
     attests to every piece of output data.
     """
+    legacy = not seals_key_id(versions)
     dump = {
         "sections": [_dump_item(s) for s in sections],
         "tokens": [_dump_item(t) for t in tokens],
@@ -389,16 +445,12 @@ def compute_report_hash(
         "structure_pii_ref": structure_result.pii_ref if structure_result else None,
         "structure_labels": structure_result.labels if structure_result else [],
         "structure_rule_flags": structure_result.rule_flags if structure_result else [],
-        "structure_manipulation_flags": [
-            mf.model_dump() if hasattr(mf, "model_dump") else mf
-            for mf in structure_result.manipulation_flags
-        ]
+        "structure_manipulation_flags": _struct_items(
+            structure_result.manipulation_flags, "manipulation_flag", legacy)
         if structure_result
         else [],
-        "structure_date_intervals": [
-            di.model_dump() if hasattr(di, "model_dump") else di
-            for di in structure_result.date_intervals
-        ]
+        "structure_date_intervals": _struct_items(
+            structure_result.date_intervals, "date_interval", legacy)
         if structure_result
         else [],
         "structure_conservation_ledger": (
@@ -418,7 +470,43 @@ def compute_report_hash(
         "unmapped_rate": unmapped_rate,
         "invariants": invariants,
     }
+    if attest is not None:
+        dump.update(attest)
     return norm_hash(dump)
+
+
+def _struct_items(items, kind: str, legacy: bool) -> list:
+    """Canonical form of Stage 4 date intervals / manipulation flags.
+
+    1.2.0+: plain dicts (dataclass or pydantic or dict -> dict).
+    < 1.2.0: the Stage 4 dataclass object itself, so norm_hash's default=str
+    reproduces the repr those rows were sealed with (stored dicts are turned
+    back into the dataclass first)."""
+    import dataclasses as _dc
+    from stages import s4_structure as _s4
+    cls = _s4.DateInterval if kind == "date_interval" else _s4.ManipulationFlag
+    names = [f.name for f in _dc.fields(cls)]
+    out = []
+    for x in items or []:
+        if _dc.is_dataclass(x):
+            d = _dc.asdict(x)
+        elif hasattr(x, "model_dump"):
+            d = x.model_dump()
+        else:
+            d = dict(x)
+        if legacy:
+            out.append(cls(**{k: d.get(k) for k in names if k in d}))
+        else:
+            out.append({k: d.get(k) for k in names})
+    return out
+
+
+# Fields added in pipeline_version 1.2.0 (ADR-040); attested in report_hash.
+ATTEST_FIELDS_V12 = ("as_of", "seal_key_id", "confidence_model", "normalised_roles")
+
+
+def attest_fields(output) -> dict:
+    return {k: getattr(output, k, None) for k in ATTEST_FIELDS_V12}
 
 
 def write_cache(sha256: str, output: Phase1Output):
