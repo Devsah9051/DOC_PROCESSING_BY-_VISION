@@ -534,6 +534,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             record("stage2_verify", t0)
             _log_db_error("stage2_verify", exc)
             out = _sealed_failed(sha256, f"verify: {exc}", timings_ms, versions)
+            _audit(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], out)
             _close(doc)
             return out
 
@@ -576,6 +577,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
         record("stage3_post_gate", t0)
         _log_db_error("stage3_post_gate", exc)
         out = _sealed_failed(sha256, f"post_gate: {exc}", timings_ms, versions)
+        _audit(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], out)
         _close(doc)
         return out
 
@@ -667,20 +669,40 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         return stop.value
 
 
-async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, process_pool=None, thread_pool=None) -> Phase1Output:
-    """Async driver: same engine; only Stage 2 runs async (page-level concurrency)."""
-    gen = _phase1_engine(file_bytes, filename, upload_id)
+_ENGINE_DONE = object()
+
+
+def _engine_step(gen, mode: str, value=None):
+    """Run one engine step; returns the next request or (_ENGINE_DONE, output)."""
     try:
-        request = next(gen)
-        while True:
-            try:
-                result = await verify_pages_async(
-                    request.doc, request.sha256, config,
-                    process_pool=process_pool, thread_pool=thread_pool,
-                )
-            except Exception as exc:
-                request = gen.throw(exc)
-            else:
-                request = gen.send(result)
+        if mode == "next":
+            return next(gen)
+        if mode == "send":
+            return gen.send(value)
+        return gen.throw(value)
     except StopIteration as stop:
-        return stop.value
+        return (_ENGINE_DONE, stop.value)
+
+
+async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, process_pool=None, thread_pool=None) -> Phase1Output:
+    """Async driver: same engine; only Stage 2 runs on the event loop
+    (page-level concurrency). Every other engine step (intake, scanning, gates,
+    Stages 4-5, sealing, DB writes) runs in a worker thread via
+    asyncio.to_thread so the loop is never blocked. Steps are strictly
+    sequential, so the pymupdf document is never used concurrently."""
+    import asyncio
+
+    gen = _phase1_engine(file_bytes, filename, upload_id)
+    step = await asyncio.to_thread(_engine_step, gen, "next")
+    while not (isinstance(step, tuple) and step and step[0] is _ENGINE_DONE):
+        request = step
+        try:
+            result = await verify_pages_async(
+                request.doc, request.sha256, config,
+                process_pool=process_pool, thread_pool=thread_pool,
+            )
+        except Exception as exc:
+            step = await asyncio.to_thread(_engine_step, gen, "throw", exc)
+        else:
+            step = await asyncio.to_thread(_engine_step, gen, "send", result)
+    return step[1]

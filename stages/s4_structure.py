@@ -60,7 +60,6 @@ for canon, aliases in SECTION_ALIASES.items():
 # ---------------------------------------------------------------------------
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
-DATE_RE = re.compile(r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|[A-Za-z]+\s+\d{4})\b")
 MONTH_YEAR_RE = re.compile(r"\b([A-Za-z]+)\s+(\d{4})\b")
 URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+")
 LINKEDIN_RE = re.compile(r"linkedin\.com/in/[^\s<>\"]+", re.IGNORECASE)
@@ -76,6 +75,89 @@ RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _PRESENT_RE = re.compile(r"^(?:" + _PRESENT_ALT + r")$", re.IGNORECASE)
+# Single dates: numeric forms, or a REAL month name (EN+FR) + year - never
+# "Engineer 2019", "Windows 2019", "Office 2016" (ADR-038)
+DATE_RE = re.compile(
+    r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|" + _MONTH + r"\.?\s+\d{4})\b",
+    re.IGNORECASE,
+)
+YEAR_MIN = 1950
+YEAR_MAX_AHEAD = 6  # year-only values accepted up to as_of year + 6
+_YEAR_RANGE_ONLY_RE = re.compile(r"\d{4}\s*[-–—]\s*\d{4}")
+
+
+def phone_spans(text: str) -> List[Tuple[int, int]]:
+    """Spans of real phone numbers: PHONE_RE matches with a leading '+' or at
+    least 9 digits - never a bare "YYYY - YYYY" range."""
+    out = []
+    for m in PHONE_RE.finditer(text):
+        cand = m.group(0).strip()
+        if _YEAR_RANGE_ONLY_RE.fullmatch(cand):
+            continue
+        digits = sum(c.isdigit() for c in cand)
+        if cand.startswith("+") or digits >= 9:
+            out.append((m.start(), m.end()))
+    return out
+
+
+def non_date_spans(text: str) -> List[Tuple[int, int]]:
+    """Phone / email / URL spans: nothing inside them is ever a date."""
+    spans = phone_spans(text)
+    spans += [(m.start(), m.end()) for m in EMAIL_RE.finditer(text)]
+    spans += [(m.start(), m.end()) for m in URL_RE.finditer(text)]
+    return spans
+
+
+def _overlaps(a: int, b: int, spans) -> bool:
+    return any(a < e and s_ < b for s_, e in spans)
+
+
+def _year_ok(raw: str, as_of_year: Optional[int]) -> bool:
+    raw = raw.strip()
+    if not re.fullmatch(r"\d{4}", raw):
+        return True
+    upper = (as_of_year + YEAR_MAX_AHEAD) if as_of_year else 2100
+    return YEAR_MIN <= int(raw) <= upper
+
+
+def range_matches(text: str, as_of_year: Optional[int] = None, spans=None):
+    """RANGE_RE matches that are real date ranges: not inside a phone / email /
+    URL span, and year-only sides within YEAR_MIN..as_of+YEAR_MAX_AHEAD."""
+    if spans is None:
+        spans = non_date_spans(text)
+    out = []
+    for m in RANGE_RE.finditer(text):
+        if _overlaps(m.start(), m.end(), spans):
+            continue
+        if not _year_ok(m.group("start"), as_of_year):
+            continue
+        if not _is_present(m.group("end")) and not _year_ok(m.group("end"), as_of_year):
+            continue
+        out.append(m)
+    return out
+
+
+def _first_range(line: str, as_of_year: Optional[int] = None):
+    found = range_matches(line, as_of_year)
+    return found[0] if found else None
+
+
+def _date_formats(text: str, spans=None) -> Set[str]:
+    """Date format families present (computed once for R11 and F1)."""
+    if spans is None:
+        spans = non_date_spans(text)
+    formats: Set[str] = set()
+    for m in DATE_RE.finditer(text):
+        if _overlaps(m.start(), m.end(), spans):
+            continue
+        raw = m.group(0)
+        if re.match(r"\d{4}[/-]", raw):
+            formats.add("ISO")
+        elif re.match(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}", raw):
+            formats.add("DMY/MDY")
+        else:
+            formats.add("MonthYear")
+    return formats
 
 
 def _is_present(raw: str) -> bool:
@@ -850,6 +932,7 @@ def _build_content_tree(
     lines: List[Line],
     word_records,
     track: str,
+    as_of_year: Optional[int] = None,
 ) -> ContentTree:
     """Build structured content tree from extracted sections and fields (§8.9).
 
@@ -947,7 +1030,7 @@ def _build_content_tree(
         pending_header: Optional[str] = None
         for line in lines_exp:
             # Check if line has a date range (start - end)
-            date_match = RANGE_RE.search(line)
+            date_match = _first_range(line, as_of_year)
             if date_match:
                 if current_entry:
                     content.experience.append(current_entry)
@@ -999,7 +1082,7 @@ def _build_content_tree(
         lines_proj = _section_body_lines(proj_section)
         current_proj = None
         for line in lines_proj:
-            date_match = RANGE_RE.search(line)
+            date_match = _first_range(line, as_of_year)
             is_bullet = line.startswith(_BULLETS)
             is_tech = bool(re.search(r'\b(tech|stack|language|framework|tool)s?\b', line, re.IGNORECASE))
             if date_match:
@@ -1057,7 +1140,7 @@ def _build_content_tree(
             score = None
             
             # Extract date range
-            date_match = RANGE_RE.search(line)
+            date_match = _first_range(line, as_of_year)
             if date_match:
                 start_dt = _parse_date_cached(date_match.group(1))
                 end_dt = _parse_date_cached(date_match.group(2)) if not _is_present(date_match.group(2)) else None
@@ -1310,8 +1393,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     for m in EMAIL_RE.finditer(clean_text):
         add_field("email", m.group(0), m.group(0))
 
-    for m in PHONE_RE.finditer(clean_text):
-        add_field("phone", m.group(0), m.group(0))
+    for a, b in phone_spans(clean_text):
+        add_field("phone", clean_text[a:b], clean_text[a:b])
 
     for m in URL_RE.finditer(clean_text):
         add_field("url", m.group(0), m.group(0))
@@ -1328,8 +1411,11 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     date_intervals: List[DateInterval] = []
     date_fields: List[Tuple[SchemaField, Optional[date]]] = []
 
-    # First pass: find all date tokens with their positions
-    date_matches = list(DATE_RE.finditer(clean_text))
+    # First pass: find all date tokens with their positions (never inside a
+    # phone / email / URL span)
+    _nd_spans = non_date_spans(clean_text)
+    _as_of_year = as_of_date.year if as_of_date else None
+    date_matches = [m for m in DATE_RE.finditer(clean_text) if not _overlaps(m.start(), m.end(), _nd_spans)]
     date_tokens = []
     for m in date_matches:
         raw = m.group(0)
@@ -1349,7 +1435,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     range_pattern = RANGE_RE
 
     used_tokens = set()
-    for m in range_pattern.finditer(clean_text):
+    for m in range_matches(clean_text, _as_of_year, _nd_spans):
         start_raw = m.group("start")
         end_raw = m.group("end")
         start_parsed = _parse_date_cached(start_raw)
@@ -1444,16 +1530,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                 word_ids=list(di.word_ids), bbox=list(di.bbox),
             ))
 
-    # R11: Inconsistent date formats
-    formats_seen = set()
-    for m in DATE_RE.finditer(clean_text):
-        raw = m.group(0)
-        if re.match(r"\d{4}[/-]", raw):
-            formats_seen.add("ISO")
-        elif re.match(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}", raw):
-            formats_seen.add("DMY/MDY")
-        elif re.match(r"[A-Za-z]+\s+\d{4}", raw):
-            formats_seen.add("MonthYear")
+    # R11: Inconsistent date formats (format set computed once; F1 reuses it)
+    formats_seen = _date_formats(clean_text, _nd_spans)
     if len(formats_seen) > 1:
         rule_flags.append(RULE_R11)
 
@@ -1573,17 +1651,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             break
         covered_until = d_end if covered_until is None else max(covered_until, d_end)
 
-    # F1: Mixed date formats (date intervals use inconsistent formats)
-    date_formats = set()
-    for m in DATE_RE.finditer(clean_text):
-        raw = m.group(0)
-        if re.match(r"\d{4}[/-]", raw):
-            date_formats.add("ISO")
-        elif re.match(r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}", raw):
-            date_formats.add("DMY/MDY")
-        elif re.match(r"[A-Za-z]+\s+\d{4}", raw):
-            date_formats.add("MonthYear")
-    if len(date_formats) > 1:
+    # F1: Mixed date formats (same format set as R11)
+    if len(formats_seen) > 1:
         rule_flags.append(RULE_F1)
 
     # F2: Inconsistent header font sizes (when layout enabled)
@@ -1719,6 +1788,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             lines=lines,
             word_records=word_records,
             track=track,
+            as_of_year=as_of_date.year if as_of_date else None,
         )
 
     # ------------------------------------------------------------------

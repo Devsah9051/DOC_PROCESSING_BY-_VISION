@@ -300,3 +300,121 @@ def test_second_look_recovers_missed_line(monkeypatch):
 def test_real_mismatch_still_detected_under_folding():
     cls, _ = _cls([("Kubernetes", [100, 50, 160, 60], "F")], [("Terraform", [98, 49, 165, 61])])
     assert cls == ["UNCORROBORATED_TEXT_MISMATCH"]
+
+
+# ---------------------------------------------------------------------------
+# P1-4 / P1-5: dates never come from phones, emails, URLs or product names
+# ---------------------------------------------------------------------------
+from stages.s4_structure import extract_structure  # noqa: E402
+
+AS_OF_2025 = 1735689600  # 2025-01-01
+
+
+def _words(text):
+    recs, wid, y = [], 0, 72.0
+    for line in text.splitlines():
+        x = 72.0
+        for w in line.split():
+            recs.append(WordRecord(word_id=f"w{wid}", page=1, bbox=[x, y, x + 6 * len(w), y + 10],
+                                   text=w, source="text_layer", visible=True))
+            x += 6 * len(w) + 5
+            wid += 1
+        y += 14.0
+    return recs
+
+
+def _st(text, **kw):
+    return extract_structure(text, _words(text), track="resume", uploaded_at=AS_OF_2025, **kw)
+
+
+def test_phone_number_is_not_a_date_range():
+    res = _st("Contact\n+33 6 1234-5678\nExperience\nAcme 2019 - 2021\n")
+    raws = [d.raw_text for d in res.date_intervals]
+    assert not any("1234" in r or "5678" in r for r in raws), raws
+    assert "R8_DATE_IN_FUTURE" not in res.rule_flags
+    assert ("2019-01-01", "2021-01-01") in {(d.start, d.end) for d in res.date_intervals}
+    phones = [f.value for f in res.fields if f.name == "phone"]
+    assert phones == ["+33 6 1234-5678"]  # the year range is not a phone either
+
+
+def test_year_only_values_bounded():
+    res = _st("Experience\nRef 1234 - 5678\nBuild 2040 - 2045\nAcme 2018 - 2031\n")
+    pairs = {(d.start, d.end) for d in res.date_intervals}
+    assert ("2018-01-01", "2031-01-01") in pairs          # as_of 2025 + 6 = 2031 allowed
+    assert not any(p[0] and p[0].startswith(("1234", "2040")) for p in pairs)
+
+
+def test_email_and_url_digits_are_not_dates():
+    res = _st("Contact\njane2019-2021@mail.com https://site.io/2019-2021\n")
+    assert res.date_intervals == []
+
+
+@pytest.mark.parametrize("text", ["Engineer 2019", "Windows 2019", "Office 2016"])
+def test_product_names_are_not_dates(text):
+    res = _st(f"Skills\n{text}\n")
+    assert res.date_intervals == []
+    assert not any(f.name.startswith("date") for f in res.fields)
+
+
+def test_real_month_year_kept():
+    res = _st("Experience\nJoined March 2020\nDepuis Mai 2021\n")
+    starts = {d.start for d in res.date_intervals}
+    assert {"2020-03-01", "2021-05-01"} <= starts
+
+
+# ---------------------------------------------------------------------------
+# P1-6: async path does not block the loop; same report_hash as sync
+# ---------------------------------------------------------------------------
+def test_async_does_not_block_event_loop_and_matches_sync(clean_pdf, monkeypatch):
+    import time
+    import app.pipeline as pl
+    real_intake = pl.intake
+
+    def slow_intake(*a, **k):
+        time.sleep(0.5)  # blocking work inside the engine (intake)
+        return real_intake(*a, **k)
+    monkeypatch.setattr(pl, "intake", slow_intake)
+    sync_out = pl.run_phase1(clean_pdf, "r.pdf", "u-loop")
+
+    async def main():
+        ticks = 0
+        stop = asyncio.Event()
+
+        async def heartbeat():
+            nonlocal ticks
+            while not stop.is_set():
+                ticks += 1
+                await asyncio.sleep(0.02)
+        hb = asyncio.create_task(heartbeat())
+        out = await pl.run_phase1_async(clean_pdf, "r.pdf", "u-loop")
+        stop.set()
+        await hb
+        return out, ticks
+    out, ticks = asyncio.run(main())
+    assert ticks >= 15, ticks  # ~0.5s of intake would give 0-1 ticks if the loop were blocked
+    assert out.report_hash == sync_out.report_hash
+
+
+# ---------------------------------------------------------------------------
+# P1-7: every terminal output is audited exactly once
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("runner", ["sync", "async"])
+@pytest.mark.parametrize("target", ["verify", "post_gate"])
+def test_stage2_and_post_gate_failures_audited_once(target, runner, clean_pdf, monkeypatch):
+    import app.pipeline as pl
+    audits = []
+    monkeypatch.setattr(pl, "audit_insert", lambda uid, sha, tier, rules, payload=None: audits.append((tier, rules)))
+
+    def boom(*a, **k):
+        raise RuntimeError("down")
+
+    async def aboom(*a, **k):
+        raise RuntimeError("down")
+    if target == "verify":
+        monkeypatch.setattr(pl, "verify_pages", boom)
+        monkeypatch.setattr(pl, "verify_pages_async", aboom)
+    else:
+        monkeypatch.setattr(pl, "govern_post", boom)
+    out = pl.run_phase1(clean_pdf, "r.pdf", "u") if runner == "sync" else asyncio.run(pl.run_phase1_async(clean_pdf, "r.pdf", "u"))
+    assert out.verdict.status == "FAILED"
+    assert audits == [("FAILED", ["PIPELINE_ERROR"])]
