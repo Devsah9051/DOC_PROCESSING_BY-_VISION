@@ -64,6 +64,35 @@ export interface JobResult {
   fields?: any[];
   structure_content_tree?: ContentTree | null;
   normalised_tokens?: NormalisedToken[];
+  // pipeline_version >= 1.2.0 (ADR-040)
+  as_of?: string | null;
+  seal_key_id?: string | null;
+  confidence_model?: string | null;
+  normalised_roles?: { raw: string; status: string; entry_type: string; entry_index: number; provenance?: string | null; word_ids?: string[] }[];
+}
+
+// ADR-040 attestation: STATED = copied verbatim from a line, DERIVED = computed / paired
+export type FieldProvenance = "STATED" | "DERIVED";
+export interface SourceSpan {
+  page: number;
+  bbox: number[];
+}
+export interface SourceRef {
+  text?: string;
+  word_ids: string[];
+  spans: SourceSpan[];
+  provenance: FieldProvenance;
+}
+export interface EntryAttestation {
+  word_ids?: string[];
+  spans?: SourceSpan[];
+  page?: number | null;
+  field_refs?: Record<string, string[]>;
+  field_provenance?: Record<string, FieldProvenance>;
+  provenance?: FieldProvenance;
+  completeness?: "COMPLETE" | "PARTIAL";
+  confidence?: number;
+  duration_months?: number | null;
 }
 
 export interface NormalisedToken {
@@ -87,9 +116,12 @@ export interface ContentTree {
     phone?: string | null;
     location?: string | null;
     links?: string[];
+    field_refs?: Record<string, SourceRef>;
+    link_refs?: SourceRef[];
   };
-  skills?: { category: string; items: string[] }[];
-  experience?: {
+  skills?: { category: string; items: string[]; item_refs?: SourceRef[] }[];
+  confidence_model?: string;
+  experience?: (EntryAttestation & {
     org?: string | null;
     role?: string | null;
     start?: string | null;
@@ -99,8 +131,8 @@ export interface ContentTree {
     work?: string[];
     achievements?: string[];
     is_present?: boolean;
-  }[];
-  projects?: {
+  })[];
+  projects?: (EntryAttestation & {
     name?: string | null;
     role?: string | null;
     start?: string | null;
@@ -110,22 +142,22 @@ export interface ContentTree {
     achievements?: string[];
     links?: string[];
     is_present?: boolean;
-  }[];
-  education?: {
+  })[];
+  education?: (EntryAttestation & {
     institution?: string | null;
     degree?: string | null;
     field?: string | null;
     start?: string | null;
     end?: string | null;
     score?: string | null;
-  }[];
-  certifications?: {
+  })[];
+  certifications?: (EntryAttestation & {
     name?: string | null;
     issuer?: string | null;
     date?: string | null;
     credential_id?: string | null;
     url?: string | null;
-  }[];
+  })[];
 }
 
 export interface JobStore {
