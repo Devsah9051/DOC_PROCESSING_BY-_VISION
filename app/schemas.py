@@ -134,6 +134,7 @@ class Phase1Output(BaseModel):
     negative_pairs_applied: List[List[str]] = []
     unmapped_rate: Optional[float] = None
     invariants: Optional[Dict] = None
+    normalised_tokens: List[Dict] = []  # §9 canonical skills (attested in report_hash)
 
 
 class IntakeResult(BaseModel):
@@ -245,6 +246,7 @@ class StructureResult(BaseModel):
     track: str = "resume"
     lines: List[Line] = []  # line-level structure (Section 8.8)
     proposer: Optional[Dict] = None  # §8.7 proposer agreement (when structure_proposer_enabled)
+    content_tree: Optional[Dict] = None  # §8.9 content tree (when structure_content_tree_enabled)
 
 
 # Rule family constants (Section 8.4)

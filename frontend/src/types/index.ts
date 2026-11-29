@@ -62,6 +62,70 @@ export interface JobResult {
   unmapped_rate?: number | null;
   invariants?: any;
   fields?: any[];
+  structure_content_tree?: ContentTree | null;
+  normalised_tokens?: NormalisedToken[];
+}
+
+export interface NormalisedToken {
+  skill: string;
+  canonical: string;
+  confidence?: number;
+  provenance?: string;
+  status?: string;
+  related?: string[];
+  value?: any;
+  word_ids?: string[];
+  negative_pair_blocked?: boolean;
+}
+
+// §8.9 content tree (Stage 4, attested via structure_record_root)
+export interface ContentTree {
+  personal?: {
+    name?: string | null;
+    title?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    location?: string | null;
+    links?: string[];
+  };
+  skills?: { category: string; items: string[] }[];
+  experience?: {
+    org?: string | null;
+    role?: string | null;
+    start?: string | null;
+    end?: string | null;
+    duration?: string | null;
+    technologies?: string[];
+    work?: string[];
+    achievements?: string[];
+    is_present?: boolean;
+  }[];
+  projects?: {
+    name?: string | null;
+    role?: string | null;
+    start?: string | null;
+    end?: string | null;
+    technologies?: string[];
+    work?: string[];
+    achievements?: string[];
+    links?: string[];
+    is_present?: boolean;
+  }[];
+  education?: {
+    institution?: string | null;
+    degree?: string | null;
+    field?: string | null;
+    start?: string | null;
+    end?: string | null;
+    score?: string | null;
+  }[];
+  certifications?: {
+    name?: string | null;
+    issuer?: string | null;
+    date?: string | null;
+    credential_id?: string | null;
+    url?: string | null;
+  }[];
 }
 
 export interface JobStore {

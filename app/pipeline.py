@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from dataclasses import dataclass, field
 from typing import List, Optional
 
 import pymupdf
@@ -20,7 +21,7 @@ from stages.s1_intake import intake, Stage1Error
 from stages.s2_verify import verify_pages, verify_pages_async
 from stages.s3_govern import govern_pre, govern_post
 from stages.s4_structure import extract_structure, StructureResult
-from stages.s5_normalise import load_taxonomy, normalise_tokens, build_output, write_cache
+from stages.s5_normalise import load_taxonomy, normalise_tokens, build_output, write_cache, skill_candidates
 
 
 def _now_ms() -> float:
@@ -73,6 +74,190 @@ def _word_records(items) -> list:
             "font": getattr(it, "font", None),
         })
     return out
+
+
+# Classifications whose words make up clean_text (Section 3.11). MISMATCH,
+# TEXT_SOURCE and NOT_VISIBLE words are excluded from every downstream stage.
+# "VERIFIED" is the synthetic classification used for DOCX/TXT words.
+CLEAN_CLASSIFICATIONS = frozenset({"CORROBORATED", "CORROBORATED_RENDER", "OCR_ONLY", "VERIFIED"})
+
+
+@dataclass
+class DownstreamWord:
+    """Word record handed to Stages 4/5 (text-layer word or converted OcrBox)."""
+    word_id: str
+    page: int
+    bbox: list
+    text: str
+    source: str = "text_layer"
+    visible: bool = True
+    flags: list = field(default_factory=list)
+    classification: Optional[str] = None
+    size: Optional[float] = None
+    bold: Optional[bool] = None
+    color: Optional[int] = None
+    font: Optional[str] = None
+
+
+def _ocr_box_to_word(ob, used_ids: set) -> DownstreamWord:
+    """P0-3: convert an OcrBox (page, bbox, text, confidence) into a word record."""
+    base = f"ocr-{ob.page}-{round(ob.bbox[0])}-{round(ob.bbox[1])}"
+    wid = base
+    n = 1
+    while wid in used_ids:
+        wid = f"{base}-{n}"
+        n += 1
+    used_ids.add(wid)
+    return DownstreamWord(
+        word_id=wid,
+        page=ob.page,
+        bbox=[float(c) for c in ob.bbox],
+        text=ob.text,
+        source="ocr",
+        visible=True,
+        flags=[],
+        classification="OCR_ONLY",
+    )
+
+
+def _clean_words(matched, ocr_only) -> list:
+    """P0-2: only the words that make up clean_text go to Stages 4/5."""
+    out = [
+        w for w in matched
+        if getattr(w, "classification", None) in CLEAN_CLASSIFICATIONS
+        and bool(getattr(w, "visible", True))
+    ]
+    used_ids = {w.word_id for w in out}
+    for ob in ocr_only or []:
+        if hasattr(ob, "word_id"):
+            out.append(ob)  # already a word record
+        else:
+            out.append(_ocr_box_to_word(ob, used_ids))
+    return out
+
+
+# Synthetic geometry for DOCX/TXT (no real layout): one text line per
+# clean_text line, fixed pitch, ~6pt per character.
+SYNTH_LINE_PITCH = 14.0
+SYNTH_LINE_HEIGHT = 12.0
+SYNTH_LEFT_MARGIN = 72.0
+SYNTH_TOP_MARGIN = 72.0
+
+
+def _synthetic_words(clean_text: str) -> list:
+    """P0-5: deterministic pseudo-geometry for DOCX/TXT that preserves line
+    breaks (real y per line) so Stage 4 sees >1 line and can find sections."""
+    words: list = []
+    wid = 0
+    y = SYNTH_TOP_MARGIN
+    for raw_line in clean_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            y += SYNTH_LINE_PITCH  # blank line = vertical gap
+            continue
+        x = SYNTH_LEFT_MARGIN
+        for wtext in line.split():
+            width = max(len(wtext) * 6.0, 6.0)
+            words.append(DownstreamWord(
+                word_id=f"w{wid}",
+                page=1,
+                bbox=[round(x, 2), round(y, 2), round(x + width, 2), round(y + SYNTH_LINE_HEIGHT, 2)],
+                text=wtext,
+                source="text_layer",
+                visible=True,
+                flags=[],
+                classification="VERIFIED",
+                size=12.0,
+                bold=False,
+                color=0,
+                font="Helvetica",
+            ))
+            x += width + 6.0
+            wid += 1
+        y += SYNTH_LINE_PITCH
+    return words
+
+
+def _flag_words(matched) -> list:
+    """All text-layer words (incl. excluded ones) - used ONLY for S4 manipulation
+    flags (M1/M4 need hidden/not-visible words); never for structure or skills."""
+    return [w for w in matched if getattr(w, "flags", None)]
+
+
+def _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched, sanitized_artifact) -> Optional[dict]:
+    """Independent verifier L1-L3 (Section 4.5), behind config.verifier_enabled.
+
+    Never changes the output; result is appended to the single audit log.
+    """
+    if not config.verifier_enabled:
+        return None
+    try:
+        from app.verifier import verify_all
+        results = verify_all(
+            output,
+            file_bytes=file_bytes,
+            clean_text=clean_text,
+            word_records=downstream_words,
+            track=getattr(ctx, "track", "resume"),
+            uploaded_at=getattr(ctx, "uploaded_at", None),
+            flag_records=_flag_words(matched),
+            sanitized_bytes=(
+                sanitized_artifact.sanitized_bytes
+                if sanitized_artifact is not None and sanitized_artifact.cdr_applied
+                else None
+            ),
+        )
+        summary = {lvl: r.to_dict() for lvl, r in results.items()}
+        append_log("VERIFIER_RESULT", {
+            "report_hash": output.report_hash,
+            "all_passed": all(r.passed for r in results.values()),
+            "levels": summary,
+        })
+        return summary
+    except Exception as exc:
+        _log_db_error("verifier", exc)
+        return None
+
+
+def _audit(upload_id: str, sha256: str, tier: str, rules: list, out: Phase1Output) -> None:
+    """Single audit write for terminal outputs (same in sync and async paths)."""
+    try:
+        audit_insert(upload_id, sha256, tier, rules, str(out.model_dump()))
+    except Exception as exc:
+        _log_db_error("audit_insert", exc)
+
+
+def _persist_blocked_scan(ctx, sha256: str) -> None:
+    """Persist the scan_results row for BLOCKED uploads (raw pre-scan + scanner)."""
+    if not ctx.scan_findings:
+        return
+    try:
+        scan_result_insert_full(
+            sha256=sha256,
+            file_type=ctx.file_type,
+            original_size=ctx.size_bytes,
+            sanitized_size=0,
+            scan_engine="raw+yara+cdr",
+            infected=True,
+            threat_name=ctx.reason,
+            sanitized_sha256=(
+                hashlib.sha256(ctx.sanitized_artifact.sanitized_bytes).hexdigest()
+                if ctx.sanitized_artifact and ctx.sanitized_artifact.sanitized_bytes
+                else None
+            ),
+            findings=[{
+                "rule_id": f.rule_id,
+                "stage": f.stage,
+                "scan_layer": f.scan_layer,
+                "severity": f.severity,
+                "description": f.description,
+                "matched_strings": f.matched_strings,
+            } for f in ctx.scan_findings],
+            cdr_applied=False,
+            cdr_method=None,
+        )
+    except Exception as exc:
+        _log_db_error("scan_result_insert_full", exc)
 
 
 def _failed_output(sha256: str, reason: str, timings_ms: dict) -> Phase1Output:
@@ -193,34 +378,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
                 report_hash="", signature="",
             )
             # Persist scan_results row for raw pre-scan blocks AND scanner-infected blocks (Step 5)
-            if ctx.scan_findings:
-                try:
-                    scan_result_insert_full(
-                        sha256=sha256,
-                        file_type=ctx.file_type,
-                        original_size=ctx.size_bytes,
-                        sanitized_size=0,
-                        scan_engine="raw+yara+cdr",
-                        infected=True,
-                        threat_name=ctx.reason,
-                        sanitized_sha256=(
-                            hashlib.sha256(ctx.sanitized_artifact.sanitized_bytes).hexdigest()
-                            if ctx.sanitized_artifact and ctx.sanitized_artifact.sanitized_bytes
-                            else None
-                        ),
-                        findings=[{
-                            "rule_id": f.rule_id,
-                            "stage": f.stage,
-                            "scan_layer": f.scan_layer,
-                            "severity": f.severity,
-                            "description": f.description,
-                            "matched_strings": f.matched_strings,
-                        } for f in ctx.scan_findings],
-                        cdr_applied=False,
-                        cdr_method=None,
-                    )
-                except Exception as exc:
-                    _log_db_error("scan_result_insert_full", exc)
+            _persist_blocked_scan(ctx, sha256)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
             try:
@@ -305,27 +463,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         clean_text = sanitized_artifact.sanitized_bytes.decode("utf-8", errors="replace") if sanitized_artifact.sanitized_bytes else ""
         # Create word tokens from clean text for Structure/Normalise stages
         # Deterministic pseudo-geometry: sequential bboxes based on word position
-        matched: List = []
-        word_id = 0
-        x = 0.0
-        for wtext in clean_text.split():
-            width = max(len(wtext) * 6.0, 6.0)  # ~6pt per char, min width 6
-            matched.append(type("WordRecord", (), {
-                "word_id": f"w{word_id}",
-                "page": 1,
-                "bbox": [round(x, 2), 0.0, round(x + width, 2), 12.0],
-                "text": wtext,
-                "source": "text_layer",
-                "visible": True,
-                "flags": [],
-                "size": 12.0,
-                "bold": False,
-                "color": 0,
-                "font": "Helvetica",
-                "classification": "VERIFIED",
-            })())
-            x += width + 6.0  # word width + gap
-            word_id += 1
+        matched: List = _synthetic_words(clean_text)
         ocr_only: List = []
         # S1-4: Non-PDF parity — DOCX/TXT cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
         if ctx.file_type in ("docx", "text"):
@@ -418,14 +556,16 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         return out
 
     # ---- Stage 4: Structure (clean_text only) ----
+    downstream_words = _clean_words(matched, ocr_only)
     t0 = _now_ms()
     structure_result: Optional[StructureResult] = None
     try:
         structure_result = extract_structure(
             clean_text,
-            matched + ocr_only,
+            downstream_words,
             track=ctx.track,
             uploaded_at=ctx.uploaded_at,
+            flag_records=_flag_words(matched),
         )
         record("stage4_structure", t0)
     except Exception as exc:
@@ -440,20 +580,23 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
     t0 = _now_ms()
     try:
         taxonomy = load_taxonomy()
-        skills = normalise_tokens(matched + ocr_only, taxonomy)
+        skills = normalise_tokens(
+            skill_candidates(structure_result, downstream_words, taxonomy), taxonomy,
+            track=ctx.track,
+        )
         record("stage5_normalise", t0)
 
         # Extract unmapped_rate and invariants from normalised tokens
         unmapped_rate = None
         invariants = None
         if skills:
-            first_skill = skills[0]
-            unmapped_rate = first_skill.get("unmapped_rate")
-            invariants = first_skill.get("_invariants")
+            # invariants live on the first skill; lift them to the top-level field
+            invariants = skills[0].pop("_invariants", None)
+            unmapped_rate = invariants.get("unmapped_rate") if invariants else None
 
         output = build_output(
             sections=sections,
-            tokens=_word_records(matched + ocr_only),
+            tokens=_word_records(downstream_words),
             verdict=verdict,
             file_state=file_state,
             versions=versions,
@@ -470,6 +613,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             invariants=invariants,
         )
 
+        _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched, sanitized_artifact)
         try:
             write_cache(sha256, output)
         except Exception as exc:
@@ -520,6 +664,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             out = _failed_output(sha256, "intake: cache_hit_invalid", timings_ms)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
+            _audit(upload_id, sha256, "FAILED", ["CACHE_INVALID"], out)
             return out
         if ctx.outcome != "READY" and ctx.outcome != "BLOCKED":
             if ctx.outcome in ("REJECTED", "EXPIRED"):
@@ -532,6 +677,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
                 )
                 out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
                 out.signature = seal_fields(out.report_hash, "", versions)
+                _audit(upload_id, sha256, "QUARANTINE", [ctx.outcome], out)
                 if doc is not None: doc.close()
                 return out
             else:
@@ -539,13 +685,16 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
                 out = _failed_output(sha256, f"intake: {ctx.reason}", timings_ms)
                 out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
                 out.signature = seal_fields(out.report_hash, "", versions)
+                _audit(upload_id, sha256, out.verdict.status, [ctx.reason], out)
                 return out
         doc = ctx.doc
         sanitized_artifact = ctx.sanitized_artifact
         if ctx.outcome == "BLOCKED":
             out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=["SCAN_INFECTED"], reasons=[ctx.reason], findings=[Finding(rule_id=f.rule_id, evidence=f.description, severity=f.severity) for f in (ctx.scan_findings or [])]), versions=versions, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="")
+            _persist_blocked_scan(ctx, sha256)
             out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
             out.signature = seal_fields(out.report_hash, "", versions)
+            _audit(upload_id, sha256, "QUARANTINE", ["SCAN_INFECTED"], out)
             if doc is not None: doc.close()
             return out
         if sanitized_artifact.cdr_applied and sanitized_artifact.sanitized_bytes:
@@ -560,6 +709,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         out = _failed_output(sha256, f"intake: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
+        _audit(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], out)
         return out
     clean_artifact_sha256 = clean_hash([])
     # ---- Stage 3 pre-gate (before Stage 2 verify) ----
@@ -575,12 +725,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         return out
     if doc is None:
         clean_text = sanitized_artifact.sanitized_bytes.decode("utf-8", errors="replace") if sanitized_artifact.sanitized_bytes else ""
-        matched: List = []
-        word_id = 0; x = 0.0
-        for wtext in clean_text.split():
-            width = max(len(wtext) * 6.0, 6.0)
-            matched.append(type("WordRecord", (), {"word_id": f"w{word_id}", "page": 1, "bbox": [round(x, 2), 0.0, round(x + width, 2), 12.0], "text": wtext, "source": "text_layer", "visible": True, "flags": [], "size": 12.0, "bold": False, "color": 0, "font": "Helvetica", "classification": "VERIFIED"})())
-            x += width + 6.0; word_id += 1
+        matched: List = _synthetic_words(clean_text)
         ocr_only: List = []
         # S1-4: Non-PDF parity — DOCX/TXT cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
         if ctx.file_type in ("docx", "text"):
@@ -626,9 +771,10 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
         return out
+    downstream_words = _clean_words(matched, ocr_only)
     t0 = _now_ms(); structure_result: Optional[StructureResult] = None
     try:
-        structure_result = extract_structure(clean_text, matched + ocr_only, track=ctx.track, uploaded_at=ctx.uploaded_at)
+        structure_result = extract_structure(clean_text, downstream_words, track=ctx.track, uploaded_at=ctx.uploaded_at, flag_records=_flag_words(matched))
         record("stage4_structure", t0)
     except Exception as exc:
         record("stage4_structure", t0)
@@ -639,20 +785,23 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
     t0 = _now_ms()
     try:
         taxonomy = load_taxonomy()
-        skills = normalise_tokens(matched + ocr_only, taxonomy)
+        skills = normalise_tokens(
+            skill_candidates(structure_result, downstream_words, taxonomy), taxonomy,
+            track=ctx.track,
+        )
         record("stage5_normalise", t0)
 
         # Extract unmapped_rate and invariants from normalised tokens
         unmapped_rate = None
         invariants = None
         if skills:
-            first_skill = skills[0]
-            unmapped_rate = first_skill.get("unmapped_rate")
-            invariants = first_skill.get("_invariants")
+            # invariants live on the first skill; lift them to the top-level field
+            invariants = skills[0].pop("_invariants", None)
+            unmapped_rate = invariants.get("unmapped_rate") if invariants else None
 
         output = build_output(
             sections=sections,
-            tokens=_word_records(matched + ocr_only),
+            tokens=_word_records(downstream_words),
             verdict=verdict,
             file_state=file_state,
             versions=versions,
@@ -668,6 +817,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
             unmapped_rate=unmapped_rate,
             invariants=invariants,
         )
+        _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched, sanitized_artifact)
         try:
             write_cache(sha256, output)
         except Exception as exc:
@@ -680,4 +830,5 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
         out = _failed_output(sha256, f"normalise: {exc}", timings_ms)
         out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
         out.signature = seal_fields(out.report_hash, "", versions)
+        _audit(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], out)
         return out

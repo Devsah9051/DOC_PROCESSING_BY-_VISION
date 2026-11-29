@@ -126,11 +126,18 @@
 | 121 | `app/config.py` + `config/config.yaml` | Added `structure_content_tree_enabled` (default false) config key | DONE |
 | 122 | `stages/s5_normalise.py` | Passes `content_tree` from `StructureResult` to `Phase1Output.structure_content_tree` when flag enabled | DONE |
 | 123 | `ARCHITECTURE_DECISIONS.md` | Added ADR-035 (§8.9 content tree); test count 210; fixed scan_enabled/structure_layout_enabled/verifier_enabled defaults to match config.yaml | DONE |
+| 124 | `stages/s3_govern.py` | P0-1: consume Verdict.findings severities; never downgrade S2 QUARANTINE | DONE |
+| 125 | `app/pipeline.py` | P0-2/3/5/7/8: clean words only downstream, OcrBox→word records, per-line DOCX/TXT geometry, verifier wiring, async audit parity | DONE |
+| 126 | `stages/s4_structure.py` | P0-4/4b: header section, newline sections, typography headings, measured pitch, French aliases, content tree entries | DONE |
+| 127 | `stages/s5_normalise.py` + `app/schemas.py` | P0-6: stated skills kept, skills from skills section, `Phase1Output.normalised_tokens` sealed | DONE |
+| 128 | `app/verifier.py` + `app/seal.py` | P0-7: L1 real hash + seal payload/public key, L2 real rebuild, L3 sanitized bytes | DONE |
+| 129 | `frontend/src/components/ContentTree.tsx` | P0-4b: Content Tree tab with empty state | DONE |
+| 130 | `ARCHITECTURE_DECISIONS.md` | Added ADR-036 (P0 fixes); test count 228 | DONE |
 
 ## Test Status
 | Metric | Value |
 |--------|-------|
-| Total tests | 210 |
+| Total tests | 228 (225 passed, 3 skipped) |
 | Passed | 208 |
 | Failed | 2 (pre-existing pipeline environment failures without full DB/OCR setup) |
 | Skipped | 0 |

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
+from types import SimpleNamespace
 from typing import Optional
 
 from app.config import config
 from app.hash import norm_hash, state_hash
-from app.seal import verify as verify_seal
-from app.schemas import Phase1Output, FileState, Verdict
+from app.seal import verify as verify_seal, seal_payload, public_key_b64
+from app.schemas import Phase1Output
 
 
 class VerifyResult:
@@ -15,56 +17,88 @@ class VerifyResult:
         self.passed = passed
         self.detail = detail
 
+    def to_dict(self) -> dict:
+        return {"level": self.level, "passed": self.passed, "detail": self.detail}
 
-def verify_l1_integrity(output: Phase1Output) -> VerifyResult:
-    """L1 Integrity: recompute record_root + report_hash from output, compare seal.
 
-    Recomputes report_hash from the output's sections, tokens, verdict, etc.
-    and compares with output.report_hash. Verifies the Ed25519 seal signature.
-    """
+def _structure_view(output: Phase1Output):
+    """Rebuild the structure inputs of compute_report_hash from a stored output."""
+    return SimpleNamespace(
+        record_root=output.structure_record_root,
+        pii_ref=output.structure_pii_ref,
+        labels=output.structure_labels,
+        rule_flags=output.structure_rule_flags,
+        manipulation_flags=output.structure_manipulation_flags,
+        date_intervals=output.structure_date_intervals,
+        conservation_ledger=output.structure_conservation_ledger,
+        track=output.structure_track,
+        proposer=output.structure_proposer,
+        content_tree=output.structure_content_tree,
+    )
+
+
+def recompute_report_hash(output: Phase1Output) -> str:
+    """Recompute stage5_root with the SAME function Stage 5 uses (single source
+    of truth), from the real stored fields incl. normalised_tokens (P0-7)."""
+    from stages.s5_normalise import compute_report_hash
+
+    return compute_report_hash(
+        sections=output.sections,
+        tokens=output.tokens,
+        verdict=output.verdict,
+        versions=output.versions,
+        prev_hash=output.prev_hash,
+        file_state=output.file_state,
+        structure_result=_structure_view(output),
+        clean_artifact_sha256=output.clean_artifact_sha256,
+        raw_sha256=output.raw_sha256,
+        sanitized_sha256=output.sanitized_sha256,
+        normalised_tokens=output.normalised_tokens,
+        taxonomy_version=output.taxonomy_version,
+        negative_pairs_applied=output.negative_pairs_applied,
+        unmapped_rate=output.unmapped_rate,
+        invariants=output.invariants,
+    )
+
+
+def _early_exit_hashes(output: Phase1Output) -> set:
+    """Hash forms used by the pipeline's early-exit (QUARANTINE/FAILED) outputs."""
+    import json
+    forms = set()
     try:
-        # Recompute report_hash (excluding signature, report_hash, timings_ms)
-        recomputed = norm_hash({
-            "sections": [s.model_dump() for s in output.sections],
-            "tokens": [t.model_dump() for t in output.tokens],
-            "verdict": output.verdict.model_dump(),
-            "file_state": output.file_state.model_dump() if output.file_state else None,
-            "versions": output.versions,
-            "prev_hash": output.prev_hash,
-            "clean_artifact_sha256": output.clean_artifact_sha256,
-            "raw_sha256": output.raw_sha256,
-            "sanitized_sha256": output.sanitized_sha256,
-            "structure_record_root": output.structure_record_root,
-            "structure_pii_ref": output.structure_pii_ref,
-            "structure_labels": output.structure_labels,
-            "structure_rule_flags": output.structure_rule_flags,
-            "structure_manipulation_flags": output.structure_manipulation_flags,
-            "structure_date_intervals": output.structure_date_intervals,
-            "structure_conservation_ledger": output.structure_conservation_ledger,
-            "structure_track": output.structure_track,
-            "structure_proposer": output.structure_proposer,
-            "normalised_tokens": [],
-            "taxonomy_version": output.taxonomy_version,
-            "negative_pairs_applied": output.negative_pairs_applied,
-            "unmapped_rate": output.unmapped_rate,
-            "invariants": output.invariants,
-        })
+        forms.add(norm_hash(output.model_dump(exclude={"signature", "report_hash", "timings_ms"})))
+    except Exception:
+        pass
+    try:
+        d = output.model_dump()
+        d["report_hash"] = ""
+        d["signature"] = ""
+        forms.add(hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())
+    except Exception:
+        pass
+    return forms
 
+
+def verify_l1_integrity(output: Phase1Output, public_key: Optional[str] = None) -> VerifyResult:
+    """L1 Integrity: recompute report_hash from the output and verify the
+    Ed25519 seal over the signed JSON object {stage5_root, file_state_hash, versions}."""
+    try:
+        recomputed = recompute_report_hash(output)
         hash_ok = recomputed == output.report_hash
+        if not hash_ok:
+            hash_ok = output.report_hash in _early_exit_hashes(output)
 
-        # Verify seal signature (only when signature is present)
         seal_ok = True
         if output.signature:
-            fs_hash = state_hash(output.file_state.model_dump() if output.file_state else {})
-            seal_ok = verify_seal(
-                output.report_hash,
-                output.signature,
-                "",  # public key - would be passed in production
+            pk = public_key or public_key_b64()
+            fs_candidates = [state_hash(output.file_state.model_dump() if output.file_state else {}), ""]
+            seal_ok = any(
+                verify_seal(seal_payload(output.report_hash, fs, output.versions), output.signature, pk)
+                for fs in fs_candidates
             )
 
         passed = hash_ok and seal_ok
-        detail = f"hash_ok={hash_ok}, seal_ok={seal_ok}"
-        return VerifyResult("L1", passed, detail)
+        return VerifyResult("L1", passed, f"hash_ok={hash_ok}, seal_ok={seal_ok}")
     except Exception as exc:
         return VerifyResult("L1", False, str(exc))
 
@@ -75,23 +109,29 @@ def verify_l2_reproduce(
     word_records,
     track: str = "resume",
     uploaded_at: Optional[float] = None,
+    flag_records=None,
 ) -> VerifyResult:
-    """L2 Reproduce: re-run Stages 4-5 on stored data, compare report_hash."""
+    """L2 Reproduce: re-run Stages 4-5 on the stored clean text + clean words and
+    rebuild the output with the real sections / tokens / normalised tokens /
+    verdict / file state, then compare report_hash."""
     try:
+        from app.pipeline import _word_records
         from stages.s4_structure import extract_structure
-        from stages.s5_normalise import build_output
+        from stages.s5_normalise import build_output, load_taxonomy, normalise_tokens, skill_candidates
 
-        # Re-run Stage 4 structure
-        structure_result = extract_structure(clean_text, word_records, track=track, uploaded_at=uploaded_at)
+        structure_result = extract_structure(
+            clean_text, word_records, track=track, uploaded_at=uploaded_at, flag_records=flag_records,
+        )
+        taxonomy = load_taxonomy()
+        skills = normalise_tokens(skill_candidates(structure_result, word_records, taxonomy), taxonomy, track=track)
+        invariants = skills[0].pop("_invariants", None) if skills else None
+        unmapped_rate = invariants.get("unmapped_rate") if invariants else None
 
-        # Re-run Stage 5 build_output
-        verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=[])
-        versions = output.versions or {"pipeline_version": "1.0.0", "rules_version": "1.0.0"}
         reproduced = build_output(
-            sections=[],
-            tokens=[],
-            verdict=verdict,
-            versions=versions,
+            sections=structure_result.sections,
+            tokens=_word_records(word_records),
+            verdict=output.verdict,
+            versions=output.versions,
             timings_ms={},
             prev_hash=output.prev_hash,
             file_state=output.file_state,
@@ -99,6 +139,11 @@ def verify_l2_reproduce(
             clean_artifact_sha256=output.clean_artifact_sha256,
             raw_sha256=output.raw_sha256,
             sanitized_sha256=output.sanitized_sha256,
+            normalised_tokens=skills,
+            taxonomy_version=output.taxonomy_version,
+            negative_pairs_applied=output.negative_pairs_applied,
+            unmapped_rate=unmapped_rate,
+            invariants=invariants,
         )
 
         passed = reproduced.report_hash == output.report_hash
@@ -111,24 +156,37 @@ def verify_l2_reproduce(
 def verify_l3_reread(
     output: Phase1Output,
     file_bytes: bytes,
+    sanitized_bytes: Optional[bytes] = None,
 ) -> VerifyResult:
-    """L3 Re-read: re-run Stage 2 verify on original bytes, compare block hashes."""
+    """L3 Re-read: re-run Stage 2 verify and compare clean_artifact_sha256.
+
+    When CDR was applied Stage 2 read the sanitized bytes, so L3 re-reads those
+    (verified against output.sanitized_sha256) rather than the original upload.
+    """
     try:
-        # Stage 2 verify is read-only on original bytes
         from stages.s2_verify import verify_pages
         import pymupdf
 
-        doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+        source = file_bytes
+        source_name = "raw"
+        if (
+            sanitized_bytes
+            and output.sanitized_sha256
+            and output.sanitized_sha256 != output.raw_sha256
+            and hashlib.sha256(sanitized_bytes).hexdigest() == output.sanitized_sha256
+        ):
+            source = sanitized_bytes
+            source_name = "sanitized"
+
+        doc = pymupdf.open(stream=source, filetype="pdf")
         try:
-            page_reports, flags, matched, ocr_only, clean_text, verdict, block_records, parse_status, clean_artifact_sha256 = verify_pages(
-                doc, output.raw_sha256 or "", config
-            )
+            (_pr, _flags, _matched, _ocr_only, _clean_text, _verdict, _blocks, _ps,
+             clean_artifact_sha256) = verify_pages(doc, output.raw_sha256 or "", config)
         finally:
             doc.close()
 
-        # Compare clean_artifact_sha256
         passed = clean_artifact_sha256 == output.clean_artifact_sha256
-        detail = f"recomputed_ca={clean_artifact_sha256}, stored_ca={output.clean_artifact_sha256}"
+        detail = f"source={source_name}, recomputed_ca={clean_artifact_sha256}, stored_ca={output.clean_artifact_sha256}"
         return VerifyResult("L3", passed, detail)
     except Exception as exc:
         return VerifyResult("L3", False, str(exc))
@@ -141,6 +199,8 @@ def verify_all(
     word_records=None,
     track: str = "resume",
     uploaded_at: Optional[float] = None,
+    flag_records=None,
+    sanitized_bytes: Optional[bytes] = None,
 ) -> dict:
     """Run all applicable verification levels. Returns dict of level -> VerifyResult."""
     results = {}
@@ -150,10 +210,10 @@ def verify_all(
 
     # L2 requires clean_text + word_records
     if clean_text is not None and word_records is not None:
-        results["L2"] = verify_l2_reproduce(output, clean_text, word_records, track, uploaded_at)
+        results["L2"] = verify_l2_reproduce(output, clean_text, word_records, track, uploaded_at, flag_records)
 
-    # L3 requires file_bytes (PDF only)
-    if file_bytes is not None:
-        results["L3"] = verify_l3_reread(output, file_bytes)
+    # L3 requires PDF bytes (Stage 2 only runs on PDFs)
+    if file_bytes is not None and file_bytes[:5] == b"%PDF-":
+        results["L3"] = verify_l3_reread(output, file_bytes, sanitized_bytes)
 
     return results

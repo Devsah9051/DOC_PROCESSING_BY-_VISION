@@ -101,14 +101,23 @@ def test_structure_field_changes_report_hash():
 # ============ Phase 2: Stage 5 Normalise tests ============
 
 def test_negative_pair_java_javascript_blocked():
-    """Java and JavaScript are negative pairs; only the first should be kept."""
+    """P0-6a: Java and JavaScript are a negative pair. Both STATED skills are
+    kept (a negative pair never suppresses a stated skill); the pair only
+    blocks a FUZZY merge across it."""
     taxonomy = load_taxonomy()
     neg_pairs = {frozenset(("java", "javascript"))}
     tokens = [_wr("w1", "java"), _wr("w2", "javascript")]
     skills = normalise_tokens(tokens, taxonomy, track="resume", neg_pairs=neg_pairs)
     canons = {s["canonical"] for s in skills}
-    assert "java" in canons
-    assert "javascript" not in canons, f"javascript should be blocked by negative pair: {canons}"
+    assert {"java", "javascript"} <= canons
+
+    # "javas" fuzzy-matches java, but javascript is stated -> merge blocked
+    tokens = [_wr("w1", "javascript"), _wr("w2", "javas")]
+    skills = normalise_tokens(tokens, taxonomy, track="resume", neg_pairs=neg_pairs)
+    by_skill = {s["skill"]: s for s in skills}
+    assert by_skill["javascript"]["canonical"] == "javascript"
+    assert by_skill["javas"]["canonical"] == "javas"
+    assert by_skill["javas"].get("negative_pair_blocked") is True
 
 
 def test_negative_pair_c_csharp_blocked():

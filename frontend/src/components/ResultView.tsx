@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { useJobStore } from "@/store/useJobStore";
 import { LabelBadge } from "@/components/LabelBadge";
 import { AuditLog, RawJson } from "@/components/AuditLog";
+import { ContentTreeView } from "@/components/ContentTree";
 import { getAuditLog } from "@/lib/api";
 import { shortenHash, formatMs } from "@/utils/format";
-import { ShieldCheck, Layers, List, Code, Shield, Database, FileJson } from "lucide-react";
+import { ShieldCheck, Layers, List, Code, Shield, Database, FileJson, Network } from "lucide-react";
 
 export function ResultView() {
   const result = useJobStore((s) => s.result);
-  const [tab, setTab] = useState<"summary" | "sections" | "fields" | "tokens" | "structure" | "audit" | "raw">(
+  const [tab, setTab] = useState<"summary" | "sections" | "content" | "fields" | "tokens" | "structure" | "audit" | "raw">(
     "summary"
   );
   const [auditLog, setAuditLog] = useState<Awaited<ReturnType<typeof getAuditLog>> | null>(null);
@@ -47,6 +48,7 @@ export function ResultView() {
   const tabs: { id: string; label: string; icon: React.ElementType }[] = [
     { id: "summary", label: "Summary", icon: ShieldCheck },
     { id: "sections", label: "Sections", icon: Layers },
+    { id: "content", label: "Content Tree", icon: Network },
     { id: "fields", label: "Fields", icon: List },
     { id: "tokens", label: "Tokens", icon: Code },
     { id: "structure", label: "Structure", icon: Shield },
@@ -64,14 +66,24 @@ export function ResultView() {
   const fields = result.fields ?? [];
   const tokens = result.tokens ?? [];
   const conservation_ledger = result.structure_conservation_ledger ?? [];
-  const normalised_tokens = tokens.map((t: any) => ({
-    text: t.text,
-    canonical: t.canonical ?? t.text,
-    provenance: t.provenance ?? "INFERRED",
-    status: t.status ?? "UNMAPPED",
-    related: t.related ?? [],
-    confidence: t.confidence,
-  }));
+  // Stage 5 canonical skills (sealed); fall back to raw word tokens for old results
+  const normalised_tokens = result.normalised_tokens?.length
+    ? result.normalised_tokens.map((t) => ({
+        text: t.skill,
+        canonical: t.canonical,
+        provenance: t.provenance ?? "INFERRED",
+        status: t.status ?? "UNMAPPED",
+        related: t.related ?? [],
+        confidence: t.confidence,
+      }))
+    : tokens.map((t: any) => ({
+        text: t.text,
+        canonical: t.canonical ?? t.text,
+        provenance: t.provenance ?? "INFERRED",
+        status: t.status ?? "UNMAPPED",
+        related: t.related ?? [],
+        confidence: t.confidence,
+      }));
 
   return (
     <div className="safe-wrap flex min-w-0 flex-col gap-4 break-words">
@@ -117,6 +129,7 @@ export function ResultView() {
       <div className="min-w-0">
         {tab === "summary" && <SummaryPanel result={result} verdict={verdict} file_state={file_state} />}
         {tab === "sections" && <SectionsPanel sections={sections} date_intervals={date_intervals} />}
+        {tab === "content" && <ContentTreeView tree={result.structure_content_tree} />}
         {tab === "fields" && <FieldsPanel fields={fields} labels={structure_labels} />}
         {tab === "tokens" && <TokensPanel tokens={normalised_tokens} />}
         {tab === "structure" && (

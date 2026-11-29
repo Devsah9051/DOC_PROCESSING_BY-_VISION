@@ -193,6 +193,20 @@ def govern_post(
                 rule_id, evidence = reason.split(": ", 1)
                 rule_evidence[rule_id] = evidence
 
+    # P0-1: consume Stage 2's real findings (with their real severities) first.
+    for vf in (verdict.findings or []):
+        if vf.rule_id in seen_rules:
+            continue
+        seen_rules.add(vf.rule_id)
+        findings.append(Finding(
+            rule_id=vf.rule_id,
+            evidence=vf.evidence,
+            severity=vf.severity,
+            page=vf.page,
+            bbox=vf.bbox,
+        ))
+
+    # Fallback for rule ids without a finding: only INJECTION_STRONG is High.
     for rule_id in verdict.rules:
         if rule_id in seen_rules:
             continue
@@ -233,6 +247,11 @@ def govern_post(
     # consolidated findings (Verdict.findings), not from Stage 2's verdict.status.
     total, tier, rule_ids = compute_suspicion(findings)
 
+    # P0-1: Stage 3 may escalate but never downgrade a Stage 2 QUARANTINE.
+    s2_quarantine = verdict.status == "QUARANTINE"
+    if s2_quarantine:
+        tier = "QUARANTINE"
+
     # Parse status from verdict (Stage 2 sets parse status)
     parse_status = "PARSED"
     if verdict.status == "QUARANTINE":
@@ -263,6 +282,8 @@ def govern_post(
                 severity="Low",
             ))
             total, tier, rule_ids = compute_suspicion(findings)
+            if s2_quarantine:
+                tier = "QUARANTINE"
             # Recompute tier after near-dup finding
             file_state.risk_tier = tier
             file_state.parse_status = "PARSE_FAILED" if tier == "QUARANTINE" else "REVIEW_HOLD"
@@ -270,7 +291,12 @@ def govern_post(
 
     # Early stop: QUARANTINE does not go to Stage 4 (Section 7.2)
     proceed = tier != "QUARANTINE"
-    reason = "post_gate_passed" if proceed else f"quarantined: total={total:.1f} >= {QUARANTINE_THRESHOLD}"
+    if proceed:
+        reason = "post_gate_passed"
+    elif s2_quarantine and total < QUARANTINE_THRESHOLD:
+        reason = f"quarantined: stage2_verdict=QUARANTINE (total={total:.1f})"
+    else:
+        reason = f"quarantined: total={total:.1f} >= {QUARANTINE_THRESHOLD}"
 
     # Single audit write to governance_audit_log via append_only_log; fail closed (no zero-hash fallback).
     db.audit_insert(upload_id, sha256, tier, rule_ids, quarantine_payload)

@@ -154,7 +154,7 @@ No direct config file dependencies. Uses `SECTION_ALIASES` constant and regex pa
 | 8.7 | Optional proposer with agreement gate | Complete (behind structure_proposer_enabled=false) |
 | 8.8 | Sealed record, record_root, pii_ref | Complete |
 | 8.9 | Section detection: heading dictionary | Complete |
-| 8.9 | Layout, position, content shape signals | Complete (line-based detection with typography: size_max, size_median, bold_ratio, caps_ratio, x0, gap_before; heading score with 2+ signals; gap-based section segmentation; content tree extraction implemented backend-side behind `structure_content_tree_enabled`; frontend ContentTree view PENDING) |
+| 8.9 | Layout, position, content shape signals | Complete (line-based detection with typography: size_max, size_median, bold_ratio, caps_ratio, x0, gap_before; heading score with 2+ signals; gap-based section segmentation; content tree extraction implemented backend-side behind `structure_content_tree_enabled`; frontend ContentTree view implemented (ADR-036)) |
 
 ---
 
@@ -251,5 +251,5 @@ No direct config file dependencies. Uses `SECTION_ALIASES` constant and regex pa
 
 ## Checkpoint Status
 **Status:** COMPLETE — all spec Section 8 requirements implemented
-**Last Verified:** 2026-11-29 — All 34 Stage 4 tests pass; 210 total tests (208 passed, 2 pre-existing pipeline environment failures)
+**Last Verified:** 2026-11-29 — All 34 Stage 4 tests pass; 228 total tests (225 passed, 3 skipped)
 **Next Review:** When Stage 5 normalisation is extended

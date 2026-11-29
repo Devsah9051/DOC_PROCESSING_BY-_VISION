@@ -27,6 +27,27 @@ SECTION_ALIASES: Dict[str, List[str]] = {
     "references": ["references", "professional references"],
 }
 
+# Additive multilingual (French) aliases - real CV corpus is largely French.
+_EXTRA_ALIASES: Dict[str, List[str]] = {
+    "contact": ["coordonnées", "coordonnees", "informations personnelles"],
+    "summary": ["profil", "profil professionnel", "résumé", "resume", "à propos", "a propos", "objectif"],
+    "experience": ["expérience", "experience professionnelle", "expérience professionnelle", "expériences",
+                   "expériences professionnelles", "experiences professionnelles", "parcours professionnel",
+                   "stages", "stage"],
+    "education": ["formation", "formations", "études", "etudes", "diplômes", "diplomes", "cursus",
+                  "parcours académique", "parcours academique"],
+    "skills": ["compétences", "competences", "compétences techniques", "competences techniques",
+               "savoir-faire", "outils"],
+    "certifications": ["certificats", "attestations"],
+    "projects": ["projets", "projets académiques", "projets academiques", "projets personnels",
+                 "réalisations", "realisations"],
+    "publications": ["publications scientifiques"],
+    "awards": ["distinctions", "prix", "récompenses", "recompenses"],
+    "references": ["références", "referencias"],
+}
+for _canon, _extra in _EXTRA_ALIASES.items():
+    SECTION_ALIASES[_canon] = SECTION_ALIASES[_canon] + [a for a in _extra if a not in SECTION_ALIASES[_canon]]
+
 # Reverse lookup: display alias -> canonical section name
 _ALIAS_TO_CANONICAL: Dict[str, str] = {}
 for canon, aliases in SECTION_ALIASES.items():
@@ -414,7 +435,11 @@ def _is_heading_line(line: Line, body_median_size: Optional[float], cfg) -> bool
         if line.gap_before > line_pitch * cfg.gap_ratio:
             signals += 1
 
-    return signals >= 2
+    strong_cue = bool(canonical) or (
+        line.size_max is not None and body_median_size is not None and body_median_size > 0
+        and line.size_max >= cfg.heading_size_ratio * body_median_size
+    ) or (line.bold_ratio is not None and line.bold_ratio >= 0.6)
+    return signals >= 2 and strong_cue
 
 
 def _build_lines(word_records, cfg) -> List[Line]:
@@ -570,54 +595,129 @@ def _classify_lines(lines: List[Line], body_median_size: Optional[float], cfg) -
     return lines
 
 
-def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List[str]]:
-    """Segment lines into sections starting at each heading with canonical alias.
-    
-    Only lines matching a canonical section alias (contact, experience, skills, etc.)
-    can start a new section. This prevents false positives like name/title lines.
+def _canonical_for(text: str, allow_contains: bool = False) -> Optional[str]:
+    """Map a heading text to its canonical section name.
+
+    Exact alias / alias-prefix match always; with allow_contains (typography
+    HEADING lines only) also a whole-word alias contained in the heading,
+    e.g. "Technical Skills & Tools" -> skills.
+    """
+    text_l = text.strip().lower().rstrip(":").strip()
+    if not text_l:
+        return None
+    canonical = _ALIAS_TO_CANONICAL.get(text_l)
+    if canonical:
+        return canonical
+    for alias, canon in _ALIAS_TO_CANONICAL.items():
+        if text_l.startswith(alias + " ") or text_l.startswith(alias + ":"):
+            return canon
+    if allow_contains and len(text_l) <= 40:
+        # Longest alias first so "work experience" wins over "experience".
+        for alias in sorted(_ALIAS_TO_CANONICAL, key=len, reverse=True):
+            if re.search(r"\b" + re.escape(alias) + r"\b", text_l):
+                return _ALIAS_TO_CANONICAL[alias]
+    return None
+
+
+def _has_typography_heading_signal(line: Line, body_median_size: Optional[float], cfg) -> bool:
+    """A non-alias line is a section heading only with a real typography cue
+    (size ratio, or bold + caps), never Title-Case alone (P0-4c)."""
+    text = line.text.strip()
+    if not text or len(text) > 60 or text.endswith((".", ",")):
+        return False
+    if sum(c.isdigit() for c in text) > 2 or "@" in text or len(text.split()) > 5:
+        return False
+    big = (
+        line.size_max is not None and body_median_size
+        and line.size_max >= cfg.heading_size_ratio * body_median_size
+    )
+    alpha = [c for c in text if c.isalpha()]
+    caps = bool(alpha) and sum(c.isupper() for c in alpha) / len(alpha) >= 0.7
+    bold = line.bold_ratio is not None and line.bold_ratio >= 0.6
+    return bool(big or (bold and caps))
+
+
+def _segment_sections(
+    lines: List[Line],
+    cfg,
+    line_pitch: Optional[float] = None,
+    body_median_size: Optional[float] = None,
+) -> Tuple[List[SchemaSection], List[str]]:
+    """Segment lines into sections (Section 8.8).
+
+    - Lines before the first heading are kept as an implicit "contact" header
+      section (name / title / contact block) instead of being dropped (P0-4a).
+    - Section text keeps line breaks ("\n"-joined) (P0-4b).
+    - Headings: canonical alias lines, plus typography HEADING lines once the
+      first alias heading has been seen (P0-4c).
+    - Gap splits use the measured line pitch, not a hard-coded 12pt (P0-4d),
+      and only on HEADING-class lines so real sections are not fragmented.
     """
     sections: List[SchemaSection] = []
     rule_flags: List[str] = []
     seen_sections: Set[str] = set()
+    pitch = line_pitch if line_pitch and line_pitch > 0 else 12.0
 
     current: Optional[SchemaSection] = None
+    seen_alias_heading = False
+    alias_heading_sizes: List[float] = []  # sizes of canonical section headings seen
+
+    def _extend(sec: SchemaSection, line: Line, line_idx: int) -> None:
+        sec.text = (sec.text + "\n" + line.text) if sec.text else line.text
+        sec.end_line = line_idx
+        if line.word_ids:
+            sec.word_ids.extend(line.word_ids)
+        if line.bbox and len(line.bbox) >= 4:
+            if not sec.bbox:
+                sec.bbox = list(line.bbox)
+            else:
+                sec.bbox[0] = min(sec.bbox[0], line.bbox[0])
+                sec.bbox[1] = min(sec.bbox[1], line.bbox[1])
+                sec.bbox[2] = max(sec.bbox[2], line.bbox[2])
+                sec.bbox[3] = max(sec.bbox[3], line.bbox[3])
 
     for line_idx, line in enumerate(lines):
-        # Check if this line matches a canonical section alias
-        text_l = line.text.strip().lower()
-        canonical = _ALIAS_TO_CANONICAL.get(text_l)
-        if not canonical:
-            for alias, canon in _ALIAS_TO_CANONICAL.items():
-                if text_l == alias or text_l.startswith(alias + " ") or text_l.startswith(alias + ":"):
-                    canonical = canon
-                    break
-        
-        is_section_header = canonical is not None
-        
-        # Also allow wide gap to start new section if we already have a section
-        # (for cases where heading detection missed an alias)
-        gap_start = False
-        if current is not None and line.line_class != "PAGE_FURNITURE" and line.gap_before is not None:
-            line_pitch = 12.0  # default
-            if line.gap_before > cfg.gap_ratio * line_pitch:
-                gap_start = True
+        if line.line_class == "PAGE_FURNITURE":
+            continue
+        canonical = _canonical_for(line.text)
+        typo_heading = False
+        header_open = current is not None and current.heading_line_id is None and current.line_class == "BODY"
+        header_lines = len(current.text.splitlines()) if (header_open and current.text) else 0
+        if canonical is None and line.line_class == "HEADING" and (seen_alias_heading or header_lines >= 2):
+            same_tier = (
+                not alias_heading_sizes or line.size_max is None
+                or line.size_max >= min(alias_heading_sizes) - 0.5
+            )
+            if same_tier and _has_typography_heading_signal(line, body_median_size, cfg):
+                typo_heading = True
+                canonical = _canonical_for(line.text, allow_contains=True)
 
-        start_new = is_section_header or gap_start
+        gap_start = (
+            current is not None
+            and seen_alias_heading
+            and line.line_class == "HEADING"
+            and line.gap_before is not None
+            and line.gap_before > cfg.gap_ratio * pitch
+            and _has_typography_heading_signal(line, body_median_size, cfg)
+        )
+
+        is_section_header = canonical is not None
+        start_new = is_section_header or typo_heading or gap_start
 
         if start_new:
-            # Save previous section
             if current:
                 sections.append(current)
-
             if is_section_header:
-                # R2: Duplicate section
+                seen_alias_heading = True
+                if line.size_max is not None and not typo_heading:
+                    alias_heading_sizes.append(line.size_max)
                 if canonical in seen_sections:
                     rule_flags.append(RULE_R2)
                 seen_sections.add(canonical)
                 section_name = canonical
             else:
-                # Gap-based section without alias - use generic name
-                section_name = "section_" + str(len(sections) + 1)
+                # Heading without a known alias: keep its own text (R5 flags it)
+                section_name = line.text.strip().lower().rstrip(":") or ("section_" + str(len(sections) + 1))
 
             current = SchemaSection(
                 name=section_name,
@@ -625,35 +725,31 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
                 start_line=line_idx,
                 end_line=line_idx,
                 heading_line_id=line.word_ids[0] if line.word_ids else None,
-                line_class=line.line_class if is_section_header else "BODY",
+                line_class="HEADING",
             )
-            # Attach word ids from heading line
             if line.word_ids:
                 current.word_ids.extend(line.word_ids)
+            if line.bbox:
                 current.bbox = list(line.bbox)
         else:
-            # Append to current section
-            if current is not None:
-                current.text += " " + line.text
-                current.end_line = line_idx
-                if line.word_ids:
-                    current.word_ids.extend(line.word_ids)
-                    # Extend bbox
-                    if line.bbox and len(line.bbox) >= 4:
-                        if not current.bbox:
-                            current.bbox = list(line.bbox)
-                        else:
-                            current.bbox[0] = min(current.bbox[0], line.bbox[0])
-                            current.bbox[1] = min(current.bbox[1], line.bbox[1])
-                            current.bbox[2] = max(current.bbox[2], line.bbox[2])
-                            current.bbox[3] = max(current.bbox[3], line.bbox[3])
+            if current is None:
+                # P0-4a: implicit header block before the first heading
+                current = SchemaSection(
+                    name="contact",
+                    text="",
+                    start_line=line_idx,
+                    end_line=line_idx,
+                    heading_line_id=None,
+                    line_class="BODY",
+                )
+            _extend(current, line, line_idx)
 
     if current:
         sections.append(current)
 
-    # R3: Empty sections
+    # R3: Empty sections (heading with no body)
     for s in sections:
-        if len(s.text.strip()) <= len(s.name) + 2:
+        if s.line_class == "HEADING" and "\n" not in s.text.strip():
             rule_flags.append(RULE_R3)
 
     # Dedup rule_flags (FIX 2)
@@ -666,6 +762,19 @@ def _segment_sections(lines: List[Line], cfg) -> Tuple[List[SchemaSection], List
     rule_flags = deduped
 
     return sections, rule_flags
+
+
+_BULLETS = ('•', '-', '*', '●', '◦', '▪', '–')
+_BULLET_CHARS = '•-*●◦▪–'
+
+
+def _section_body_lines(section: SchemaSection) -> List[str]:
+    """Body lines of a section (heading line removed), split on newlines."""
+    raw = [l.strip() for l in section.text.split("\n") if l.strip()]
+    if raw and (section.line_class == "HEADING" or section.heading_line_id is not None
+                or _canonical_for(raw[0]) == section.name):
+        raw = raw[1:]
+    return raw
 
 
 # ---------------------------------------------------------------------------
@@ -696,13 +805,31 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     contact_section = next((s for s in sections if s.name == "contact"), None)
     if contact_section:
-        contact_text = contact_section.text
-        # Extract name from first line if it looks like a name
-        first_line = contact_text.strip().split('\n')[0] if contact_text.strip() else ""
-        words = first_line.split()
-        # Heuristic: 2-3 words, title case, no digits/special chars = likely name
-        if len(words) in (2, 3) and all(w.istitle() for w in words) and not any(c.isdigit() for c in first_line):
-            content.personal.name = first_line
+        body = _section_body_lines(contact_section)
+        # Name: first header line that looks like a person name (2-4 alphabetic
+        # words, Title Case or ALL CAPS, no digits / @ / URL).
+        for idx, cand in enumerate(body[:3]):
+            words = cand.replace(".", " ").split()
+            if (
+                2 <= len(words) <= 4
+                and all(w.isalpha() and (w.istitle() or w.isupper()) for w in words)
+                and _canonical_for(cand) is None
+            ):
+                content.personal.name = cand
+                # Title: next short line without contact data
+                if idx + 1 < len(body):
+                    nxt = body[idx + 1]
+                    if len(nxt) <= 60 and "@" not in nxt and not any(ch.isdigit() for ch in nxt) \
+                            and not URL_RE.search(nxt):
+                        content.personal.title = nxt
+                break
+
+    if content.personal.name is None and lines:
+        first = lines[0].text.strip()
+        fw = first.split()
+        if 2 <= len(fw) <= 4 and all(w.isalpha() and (w.istitle() or w.isupper()) for w in fw) \
+                and _canonical_for(first) is None:
+            content.personal.name = first
 
     # Populate from fields
     for field in fields:
@@ -720,36 +847,41 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     skills_section = next((s for s in sections if s.name == "skills"), None)
     if skills_section:
-        skills_text = skills_section.text
-        # Split by common delimiters
-        skills = re.split(r'[,;•\n]+', skills_text)
-        # Group by category if there are headers like "Languages:", "Frameworks:"
         current_category = "Technical Skills"
-        for skill in skills:
-            skill = skill.strip()
-            if not skill:
+
+        def _add_skill(category: str, item: str) -> None:
+            item = item.strip().strip("•●◦▪*-·").strip()
+            if not item:
+                return
+            cat = next((c for c in content.skills if c.category == category), None)
+            if not cat:
+                cat = SkillCategory(category=category)
+                content.skills.append(cat)
+            if item not in cat.items:
+                cat.items.append(item)
+
+        for sline in _section_body_lines(skills_section):
+            sline = sline.lstrip("•●◦▪*-· ").strip()
+            if not sline:
                 continue
-            # Check if this looks like a category header
-            if skill.endswith(':') and len(skill) < 30:
-                current_category = skill.rstrip(':')
+            m_cat = re.match(r"^([A-Za-z][A-Za-z /&+.-]{0,30}):\s*(.*)$", sline)
+            if m_cat:
+                current_category = m_cat.group(1).strip()
+                rest = m_cat.group(2)
+                for item in re.split(r"[,;|•◦▪]+", rest):
+                    _add_skill(current_category, item)
             else:
-                # Find or create category
-                cat = next((c for c in content.skills if c.category == current_category), None)
-                if not cat:
-                    cat = SkillCategory(category=current_category)
-                    content.skills.append(cat)
-                cat.items.append(skill)
+                for item in re.split(r"\s*[,;|•◦▪]+\s*", sline):
+                    _add_skill(current_category, item)
 
     # ------------------------------------------------------------------
     # Experience (from experience section)
     # ------------------------------------------------------------------
     exp_section = next((s for s in sections if s.name == "experience"), None)
     if exp_section:
-        exp_text = exp_section.text
-        # Split into entries by date ranges or org/role patterns
-        # This is a simplified heuristic
-        lines_exp = [l.strip() for l in exp_text.split('\n') if l.strip()]
+        lines_exp = _section_body_lines(exp_section)
         current_entry = None
+        pending_header: Optional[str] = None
         for line in lines_exp:
             # Check if line has a date range (start - end)
             date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
@@ -762,9 +894,13 @@ def _build_content_tree(
                 end_dt = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
                 is_present = end_raw.lower() == 'present'
                 
-                # Extract org/role from line before date
-                before_date = line[:date_match.start()].strip()
-                parts = [p.strip() for p in before_date.split('|')]
+                # Extract org/role from text before the date (or the preceding
+                # header line when the date sits on its own line)
+                before_date = line[:date_match.start()].strip().rstrip('|,–—-').strip()
+                if not before_date and pending_header:
+                    before_date = pending_header
+                pending_header = None
+                parts = [p.strip() for p in re.split(r'\s*[|,–—]\s+|\s+at\s+', before_date) if p.strip()]
                 org = parts[0] if parts else None
                 role = parts[1] if len(parts) > 1 else None
                 
@@ -775,13 +911,15 @@ def _build_content_tree(
                     end=end_dt.isoformat() if end_dt else None,
                     is_present=is_present,
                 )
+            elif current_entry is None:
+                pending_header = line
             elif current_entry:
                 # Append to current entry - check if it's tech, work, or achievement
                 if re.search(r'\b(tech|stack|language|framework|tool)\b', line, re.IGNORECASE):
                     techs = re.split(r'[,;•]+', line)
                     current_entry.technologies.extend([t.strip() for t in techs if t.strip()])
-                elif line.startswith(('•', '-', '*', '●')):
-                    current_entry.work.append(line.lstrip('•-*● ').strip())
+                elif line.startswith(_BULLETS):
+                    current_entry.work.append(line.lstrip(_BULLET_CHARS + ' ').strip())
                 elif any(kw in line.lower() for kw in ['achiev', 'improv', 'increas', 'reduc', 'deliver', 'led', 'built']):
                     current_entry.achievements.append(line.strip())
                 else:
@@ -795,12 +933,15 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     proj_section = next((s for s in sections if s.name == "projects"), None)
     if proj_section:
-        proj_text = proj_section.text
-        lines_proj = [l.strip() for l in proj_text.split('\n') if l.strip()]
+        lines_proj = _section_body_lines(proj_section)
         current_proj = None
         for line in lines_proj:
             date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
-            if date_match and current_proj is None:
+            is_bullet = line.startswith(_BULLETS)
+            is_tech = bool(re.search(r'\b(tech|stack|language|framework|tool)s?\b', line, re.IGNORECASE))
+            if date_match:
+                if current_proj:
+                    content.projects.append(current_proj)
                 start_raw = date_match.group(1)
                 end_raw = date_match.group(2)
                 start_dt = _parse_date_cached(start_raw)
@@ -810,17 +951,24 @@ def _build_content_tree(
                 # Project name from line before date
                 name_part = line[:date_match.start()].strip().rstrip('|•-')
                 current_proj = ProjectEntry(
-                    name=name_part,
+                    name=name_part or None,
                     start=start_dt.isoformat() if start_dt else None,
                     end=end_dt.isoformat() if end_dt else None,
                     is_present=is_present,
                 )
+            elif not is_bullet and not is_tech and len(line) < 80 and (
+                current_proj is None or current_proj.work or current_proj.achievements
+            ):
+                # New undated project title line
+                if current_proj:
+                    content.projects.append(current_proj)
+                current_proj = ProjectEntry(name=line.rstrip('|•-').strip())
             elif current_proj:
-                if re.search(r'\b(tech|stack|language|framework|tool)\b', line, re.IGNORECASE):
-                    techs = re.split(r'[,;•]+', line)
+                if is_tech:
+                    techs = re.split(r'[,;•]+', line.split(':', 1)[-1])
                     current_proj.technologies.extend([t.strip() for t in techs if t.strip()])
-                elif line.startswith(('•', '-', '*', '●')):
-                    current_proj.work.append(line.lstrip('•-*● ').strip())
+                elif line.startswith(_BULLETS):
+                    current_proj.work.append(line.lstrip(_BULLET_CHARS + ' ').strip())
                 elif any(kw in line.lower() for kw in ['achiev', 'improv', 'increas', 'reduc', 'deliver', 'led', 'built']):
                     current_proj.achievements.append(line.strip())
                 elif not current_proj.role and len(line) < 80:
@@ -835,8 +983,7 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     edu_section = next((s for s in sections if s.name == "education"), None)
     if edu_section:
-        edu_text = edu_section.text
-        lines_edu = [l.strip() for l in edu_text.split('\n') if l.strip()]
+        lines_edu = _section_body_lines(edu_section)
         for line in lines_edu:
             # Look for degree, institution, date
             degree = None
@@ -888,8 +1035,7 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     cert_section = next((s for s in sections if s.name == "certifications"), None)
     if cert_section:
-        cert_text = cert_section.text
-        lines_cert = [l.strip() for l in cert_text.split('\n') if l.strip()]
+        lines_cert = _section_body_lines(cert_section)
         for line in lines_cert:
             # Look for name, issuer, date
             name = None
@@ -921,7 +1067,7 @@ def _build_content_tree(
             ))
 
     return content
-def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None) -> StructureResult:
+def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None, flag_records=None) -> StructureResult:
     """Extract structured data from clean text + word records.
 
     Optimizations over previous implementation:
@@ -967,7 +1113,9 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     if config.structure_layout_enabled and word_records:
         lines, body_median_size, line_pitch = _build_lines(word_records, config)
         lines = _classify_lines(lines, body_median_size, config)
-        sections, seg_rule_flags = _segment_sections(lines, cfg=config)
+        sections, seg_rule_flags = _segment_sections(
+            lines, cfg=config, line_pitch=line_pitch, body_median_size=body_median_size,
+        )
         rule_flags.extend(seg_rule_flags)
     else:
         # Fallback: original line-based detection from clean_text
@@ -1012,8 +1160,13 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                     end_line=idx,
                 )
             else:
-                if current is not None:
-                    current.text += " " + line_text
+                if current is None:
+                    # P0-4a: implicit header block before the first heading
+                    current = SchemaSection(
+                        name="contact", text=line_text, start_line=idx, end_line=idx,
+                    )
+                else:
+                    current.text += "\n" + line_text
                     current.end_line = idx
 
         if current:
@@ -1200,7 +1353,10 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     # ------------------------------------------------------------------
     # Manipulation flags M1-M5 (from Stage 2 findings passed via word_records.flags)
     # ------------------------------------------------------------------
-    for wr in word_records:
+    # flag_records: optional superset (incl. words excluded from clean_text)
+    # used only for manipulation evidence; structure uses word_records only.
+    _mf_records = flag_records if flag_records is not None else word_records
+    for wr in _mf_records:
         for flag in wr.flags:
             if "invisible" in flag.lower() or "hidden" in flag.lower():
                 manipulation_flags.append(ManipulationFlag(
@@ -1240,7 +1396,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                 ))
 
     # M4: Invisible-but-extracted (text present but flagged invisible/not_visible)
-    for wr in word_records:
+    for wr in _mf_records:
         for flag in wr.flags:
             if "not_visible" in flag.lower() or ("invisible" in flag.lower() and "hidden" not in flag.lower()):
                 manipulation_flags.append(ManipulationFlag(

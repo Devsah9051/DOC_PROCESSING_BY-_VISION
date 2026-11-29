@@ -145,5 +145,5 @@ Returns block records, flags, matched words, OCR-only words, clean_text, verdict
 
 ## Checkpoint Status
 **Status:** OPERATIONAL (with environment-related test caveats)
-**Last Verified:** 2026-11-29 — All unit tests pass; 210 total tests (208 passed, 2 pre-existing pipeline environment failures)
+**Last Verified:** 2026-11-29 — All unit tests pass; 228 total tests (225 passed, 3 skipped)
 **Next Review:** When PaddleOCR models are pre-downloaded or thresholds retuned

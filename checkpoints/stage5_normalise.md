@@ -59,8 +59,8 @@
 | `fuzzy_threshold` | 85 | `_canonicalize()` threshold |
 | `normalise_jd_enabled` | false | JD track value normalisation |
 | `negative_pairs` | [java,javascript],[c,csharp] | Negative pair blocklist |
-| `verifier_enabled` | false | Independent verifier gate |
-| `structure_content_tree_enabled` | false | §8.9 content tree extraction (backend implemented; frontend ContentTree view PENDING) |
+| `verifier_enabled` | false | Independent verifier gate (L1-L3 per upload when on) |
+| `structure_content_tree_enabled` | true | §8.9 content tree extraction; frontend ContentTree view implemented |
 
 ### `config/taxonomy.yaml`
 10 skills with aliases and related terms: python, java, javascript, typescript, sql, aws, docker, kubernetes, machine_learning, project_management
@@ -102,7 +102,7 @@
 | 9.4 | Invariants | Complete | — |
 | 9.5 | Output: normalised record, relations, provenance | Complete | — |
 | 9.7 | Taxonomy source: ESCO/O*NET bases | Partial (10 skills) | Expand taxonomy |
-| 8.9 | Content tree extraction | Complete backend-side (`structure_content_tree_enabled`); `StructureResult.content_tree` + `Phase1Output.structure_content_tree` wired | Frontend ContentTree view PENDING |
+| 8.9 | Content tree extraction | Complete backend-side (`structure_content_tree_enabled`); `StructureResult.content_tree` + `Phase1Output.structure_content_tree` wired | Frontend ContentTree view implemented (ADR-036) |
 
 ---
 
@@ -124,5 +124,5 @@
 
 ## Checkpoint Status
 **Status:** OPERATIONAL — spec Section 9 core features implemented
-**Last Verified:** 2026-11-29 — All 13 Stage 5 tests pass; 210 total tests (208 passed, 2 pre-existing pipeline environment failures)
+**Last Verified:** 2026-11-29 — All 13 Stage 5 tests pass; 228 total tests (225 passed, 3 skipped)
 **Next Review:** When taxonomy is expanded or verifier integration needed

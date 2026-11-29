@@ -77,7 +77,7 @@ structure_layout_enabled: true
 heading_size_ratio: 1.2
 gap_ratio: 1.5
 structure_proposer_enabled: false
-structure_content_tree_enabled: false
+structure_content_tree_enabled: true
 
 # Stage 5 normalisation (Section 9)
 normalise_jd_enabled: false
@@ -86,7 +86,7 @@ negative_pairs:
   - [c, csharp]
 
 # Independent verifier (Section 4.5)
-verifier_enabled: true
+verifier_enabled: false  # default off (matches Config default); turns on L1-L3 per upload
 
 # Async pipeline (ADR-028)
 max_concurrent_pages: 4

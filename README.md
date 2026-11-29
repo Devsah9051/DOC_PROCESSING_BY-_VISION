@@ -75,10 +75,10 @@ python scripts/benchmark.py
 | ocr_batch_enabled | true | Enable batch OCR mode |
 | structure_layout_enabled | true | Enable line-based structure detection (ADR-020) |
 | structure_proposer_enabled | false | Enable §8.7 proposer agreement gate |
-| structure_content_tree_enabled | false | Enable §8.9 content tree extraction (backend implemented; frontend ContentTree view PENDING) |
+| structure_content_tree_enabled | true | §8.9 content tree extraction; rendered in the UI "Content Tree" tab |
 | normalise_jd_enabled | false | Enable JD track value normalisation |
 | negative_pairs | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
-| verifier_enabled | true | Enable independent verifier L1-L3 (ADR-025) |
+| verifier_enabled | false | Enable independent verifier L1-L3 per upload (ADR-025, ADR-036) |
 
 ## Output: Phase1Output fields and the 3 statuses
 
@@ -135,7 +135,7 @@ See test output from step 7. Performance varies with hardware and PDF content. F
 ## Limitations
 - Stage 4.2 latest-version check and Stage 4.3 job-open check — **RESOLVED** (ADR-029): `VersionCheckService` and `JobOpenCheckService` wired with HTTP adapters + circuit breaker in `stages/s3_govern_services.py`
 - Non-PDF (DOCX/TXT) → REVIEW parity: non-PDF files skip Stage 2 verify and route to Stages 3-5 via sanitized text (REVIEW tier, synthetic provenance)
-- Content tree (§8.9): backend extraction implemented behind `structure_content_tree_enabled=false`; frontend ContentTree view PENDING
+- Content tree (§8.9): extracted behind `structure_content_tree_enabled` (on in config.yaml), attested via `structure_record_root` and `report_hash`, rendered in the "Content Tree" tab
 - /OpenAction informational only (not blocked): YARA `/OpenAction` maps to Informational severity; stripped by CDR for Medium findings, never quarantines on its own
 - Capped scoring: M2-M5 manipulation flags can lift CLEAN→REVIEW but never QUARANTINE alone (no false QUARANTINE from formatting)
 - Async job path: `/upload` creates a background job with SSE events (`/jobs/{id}/events`); `/phase1` runs inline
@@ -188,13 +188,13 @@ npm run build      # production build (dist/)
 |---------|---------|-------------|
 | `structure_layout_enabled` | true | Enable line-based structure detection (ADR-020) |
 | `structure_proposer_enabled` | false | Enable §8.7 proposer agreement gate |
-| `structure_content_tree_enabled` | false | Enable §8.9 content tree extraction (backend implemented; frontend ContentTree view PENDING) |
+| `structure_content_tree_enabled` | true | §8.9 content tree extraction; rendered in the UI "Content Tree" tab |
 | `normalise_jd_enabled` | false | Enable JD track value normalisation |
 | `negative_pairs` | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
-| `verifier_enabled` | true | Enable independent verifier L1-L3 (ADR-025) |
+| `verifier_enabled` | false | Enable independent verifier L1-L3 per upload (ADR-025, ADR-036) |
 
 ## Test Count
-**210 tests** (208 passed, 2 pre-existing pipeline environment failures without full DB/OCR setup).
+**228 tests** (225 passed, 3 skipped).
 
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest

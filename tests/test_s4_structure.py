@@ -358,8 +358,12 @@ def test_r5_unknown_section():
     result = extract_structure(text, records, track="resume")
     # Unknown headings don't create sections, so R5 is not triggered
     assert "R5_UNKNOWN_SECTION" not in result.rule_flags
-    # No sections created because no canonical alias found
-    assert len(result.sections) == 0
+    # P0-4a: text before the first canonical heading is kept (implicit header
+    # block), never dropped.
+    assert len(result.sections) == 1
+    assert result.sections[0].name == "contact"
+    assert result.sections[0].heading_line_id is None
+    assert "Reading" in result.sections[0].text
 
 
 def test_r6_invalid_email_format():

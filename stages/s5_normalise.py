@@ -4,7 +4,7 @@ import json
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 import yaml
 from rapidfuzz import fuzz
@@ -119,14 +119,16 @@ def normalise_tokens(
             continue
         canon, conf, prov = _canonicalize(t.text, taxonomy, config.fuzzy_threshold)
 
-        # Negative-pair block: skip if this canonical conflicts with an accepted one
-        blocked = False
-        for existing_canon in seen:
-            if _is_negative_pair(canon, existing_canon, neg_pairs):
-                blocked = True
-                break
-        if blocked:
-            continue
+        # P0-6a: negative pairs never suppress a STATED skill; they only block
+        # a FUZZY merge across the pair (e.g. "javas" must not merge into
+        # "java" when "javascript" is stated, nor "java" into "javascript").
+        neg_blocked = False
+        if prov == PROV_NORMALIZED:
+            if _is_negative_pair(canon, t.text.strip(), neg_pairs) or any(
+                _is_negative_pair(canon, existing, neg_pairs) for existing in seen
+            ):
+                neg_blocked = True
+                canon, prov = t.text.strip(), PROV_INFERRED
 
         related = taxonomy.get(canon, {}).get("related", []) if canon in taxonomy else []
         key = canon
@@ -153,7 +155,11 @@ def normalise_tokens(
                 "value": value_info,
                 "word_ids": [],
             }
-        seen[key]["word_ids"].append(t.word_id)
+            if neg_blocked:
+                seen[key]["negative_pair_blocked"] = True
+        for wid in (getattr(t, "word_ids", None) or [t.word_id]):
+            if wid and wid not in seen[key]["word_ids"]:
+                seen[key]["word_ids"].append(wid)
 
     out = list(seen.values())
 
@@ -173,6 +179,90 @@ def normalise_tokens(
         }
 
     return out
+
+
+class SkillCandidate:
+    """A skill phrase taken from the skills section / content tree, with the
+    word ids of the words it was read from."""
+    __slots__ = ("text", "word_id", "word_ids")
+
+    def __init__(self, text: str, word_ids: list):
+        self.text = text
+        self.word_ids = list(word_ids)
+        self.word_id = self.word_ids[0] if self.word_ids else ""
+
+
+_PUNCT = ".,;:|()[]{}\"'•●◦▪*·"
+
+
+def _norm_word(t: str) -> str:
+    return t.strip().strip(_PUNCT).lower()
+
+
+def skill_candidates(structure_result, words, taxonomy: dict) -> List[SkillCandidate]:
+    """P0-6b: skills come from the skills section / content tree (plus
+    experience/project technologies), not from every word of the document.
+
+    Falls back to dictionary (exact canonical/alias) hits among the clean words
+    when the document has no skills section or content tree.
+    """
+    by_id = {w.word_id: w for w in (words or [])}
+    phrases: List[str] = []
+    scope_ids: List[str] = []
+
+    tree = getattr(structure_result, "content_tree", None) if structure_result else None
+    sections = getattr(structure_result, "sections", []) if structure_result else []
+    skills_secs = [s for s in sections if getattr(s, "name", "") == "skills"]
+    for sec in skills_secs:
+        scope_ids.extend(sec.word_ids)
+
+    if tree:
+        for cat in tree.get("skills", []) or []:
+            phrases.extend(cat.get("items", []) or [])
+        for key in ("experience", "projects"):
+            for entry in tree.get(key, []) or []:
+                phrases.extend(entry.get("technologies", []) or [])
+    if not phrases and skills_secs:
+        import re as _re
+        for sec in skills_secs:
+            lines = [l.strip() for l in sec.text.split("\n") if l.strip()]
+            if lines and sec.heading_line_id is not None:
+                lines = lines[1:]
+            for line in lines:
+                line = line.split(":", 1)[-1] if ":" in line[:32] else line
+                phrases.extend(p for p in _re.split(r"[,;|•◦▪]+", line) if p.strip())
+
+    if phrases:
+        scope = [by_id[i] for i in scope_ids if i in by_id] or list(words or [])
+        used: set = set()
+        out: List[SkillCandidate] = []
+        seen_text: set = set()
+        for ph in phrases:
+            ph = ph.strip().strip(_PUNCT).strip()
+            if not ph or ph.lower() in seen_text:
+                continue
+            seen_text.add(ph.lower())
+            parts = [_norm_word(x) for x in ph.split() if _norm_word(x)]
+            ids: List[str] = []
+            for part in parts:
+                for w in scope:
+                    if w.word_id not in used and _norm_word(w.text) == part:
+                        ids.append(w.word_id)
+                        used.add(w.word_id)
+                        break
+            out.append(SkillCandidate(ph, ids))
+        return out
+
+    # Fallback: exact dictionary hits only (no fuzzy noise from prose words)
+    vocab = set()
+    for canon, info in taxonomy.items():
+        vocab.add(canon.lower())
+        vocab.update(a.lower() for a in info.get("aliases", []))
+    return [
+        SkillCandidate(_norm_word(w.text), [w.word_id])
+        for w in (words or [])
+        if _norm_word(w.text) in vocab
+    ]
 
 
 def _dump_item(item):
@@ -231,13 +321,14 @@ def build_output(
         output.structure_track = structure_result.track
         output.structure_proposer = structure_result.proposer
         if config.structure_content_tree_enabled:
-            output.structure_content_tree = structure_result.content_tree
+            output.structure_content_tree = getattr(structure_result, "content_tree", None)
 
     # Stage 5 normalisation fields
     output.taxonomy_version = taxonomy_version or config.rules_version
     output.negative_pairs_applied = negative_pairs_applied or config.negative_pairs
     output.unmapped_rate = unmapped_rate
     output.invariants = invariants
+    output.normalised_tokens = list(normalised_tokens or [])
 
     report_hash = compute_report_hash(
         sections=sections,
@@ -315,6 +406,11 @@ def compute_report_hash(
         ),
         "structure_track": structure_result.track if structure_result else None,
         "structure_proposer": structure_result.proposer if structure_result else None,
+        "structure_content_tree": (
+            getattr(structure_result, "content_tree", None)
+            if structure_result is not None and config.structure_content_tree_enabled
+            else None
+        ),
         # Stage 5 normalisation fields (attested in seal)
         "normalised_tokens": normalised_tokens or [],
         "taxonomy_version": taxonomy_version,

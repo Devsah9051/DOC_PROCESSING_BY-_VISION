@@ -144,7 +144,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 210 tests (208 passed, 2 pre-existing pipeline environment failures without full DB/OCR setup).**
+**Total: 228 tests (225 passed, 3 skipped).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -352,7 +352,7 @@ If Stage 4 structure causes issues:
 ---
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 210 (208 passed, 2 pre-existing pipeline environment failures without PostgreSQL/OCR)
+**Total Tests:** 228 (225 passed, 3 skipped)
 
 ---
 
@@ -413,7 +413,7 @@ All new fields included in `record_payload` → `record_root` → `report_hash` 
 ### Config
 - `normalise_jd_enabled` (default false) — JD track value normalisation
 - `negative_pairs` — list of [a, b] pairs that block each other
-- `verifier_enabled` (default true) — independent verifier gate
+- `verifier_enabled` (default false; Config and config.yaml agree) — independent verifier gate
 
 All new fields included in `compute_report_hash` so the seal attests to them.
 
@@ -431,10 +431,10 @@ All new fields included in `compute_report_hash` so the seal attests to them.
 | L2 Reproduce | Re-run Stages 4-5 on stored data, compare report_hash | `verifier_enabled` |
 | L3 Re-read | Re-run Stage 2 verify on original bytes, compare clean_artifact_sha256 | `verifier_enabled` |
 
-All levels behind `verifier_enabled=true` (default). New file only; no existing code modified.
+All levels behind `verifier_enabled` (default false). When on, the pipeline runs L1-L3 per upload and appends a `VERIFIER_RESULT` log entry. New file only; no existing code modified.
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 210 (208 passed, 2 pre-existing pipeline environment failures without PostgreSQL/OCR)
+**Total Tests:** 228 (225 passed, 3 skipped)
 
 ---
 
@@ -466,7 +466,7 @@ All levels behind `verifier_enabled=true` (default). New file only; no existing 
 `verify_pages()` reduced to ~95 lines: iterate pages → extract → rules → render/ghost/contrast → OCR gate → classify → injection scan → verdict → clean text → block hashes → return 9-tuple (signature unchanged).
 
 **Last Updated:** 2026-11-28  
-**Total Tests:** 210 (208 passed, 2 pre-existing pipeline environment failures without PostgreSQL/OCR)
+**Total Tests:** 228 (225 passed, 3 skipped)
 
 ---
 
@@ -498,7 +498,7 @@ All levels behind `verifier_enabled=true` (default). New file only; no existing 
 | `ocr_batch_enabled` | true | Enable batch OCR mode |
 
 **Last Updated:** 2026-11-29  
-**Total Tests:** 210 (208 passed, 2 pre-existing pipeline environment failures without PostgreSQL/OCR)
+**Total Tests:** 228 (225 passed, 3 skipped)
 
 ---
 
@@ -630,7 +630,7 @@ Every stage in `run_phase1()`/`run_phase1_async()` is wrapped in try/except. Pro
 
 ## Decision ADR-035: Stage 4 §8.9 Content Tree Extraction
 
-**Status:** Implemented (backend); Frontend view PENDING
+**Status:** Implemented (backend + frontend ContentTree view, ADR-036)
 **Scope:** `stages/s4_structure.py`, `app/schemas.py`, `app/config.py`, `config/config.yaml`, `stages/s5_normalise.py`, `app/pipeline.py`
 
 ### Motivation
@@ -640,11 +640,28 @@ Section 8.9 requires a structured content tree that captures hierarchical docume
 Added `ContentTree` dataclass with `sections`, `fields`, `date_intervals`, `labels`, `manipulation_flags`, `conservation_ledger`, `record_root`, `pii_ref`, `track`, `content_tree` fields. `StructureResult` gained `content_tree: Optional[Dict]`. `Phase1Output` gained `structure_content_tree: Optional[Dict]`. `_build_content_tree()` in `s4_structure.py` constructs the tree when `config.structure_content_tree_enabled=True`; `s5_normalise.py` passes it through to `Phase1Output.structure_content_tree`.
 
 ### Config
-- `structure_content_tree_enabled` (default false) — §8.9 content tree extraction
-- Backend implementation complete; frontend ContentTree view PENDING
+- `structure_content_tree_enabled` (Config default false; config.yaml true) — §8.9 content tree extraction
+- Backend + frontend ContentTree view implemented
 
 ### Output
 - `StructureResult.content_tree` — populated dict when flag enabled
 - `Phase1Output.structure_content_tree` — included in output, sealed in `report_hash`
 
+## Decision ADR-036: P0 Architecture-Review Fixes
 
+**Status:** Implemented
+**Scope:** `stages/s3_govern.py`, `app/pipeline.py`, `stages/s4_structure.py`, `stages/s5_normalise.py`, `app/verifier.py`, `app/seal.py`, `app/schemas.py`, `config/config.yaml`, `frontend/src/components/ContentTree.tsx`, `frontend/src/components/ResultView.tsx`, `frontend/src/types/index.ts`
+
+| # | Gap | Fix |
+|---|-----|-----|
+| P0-1 | S3 downgraded S2 QUARANTINE; forced every non-injection rule to Medium | `govern_post` consumes `Verdict.findings` with their real severities (fallback: only `INJECTION_STRONG` is High); a Stage 2 QUARANTINE stays QUARANTINE (`proceed=False`). S3 may escalate, never downgrade. |
+| P0-2 | S4/S5 received `matched + ocr_only` (incl. MISMATCH / TEXT_SOURCE / NOT_VISIBLE) | `_clean_words()` passes only CORROBORATED / CORROBORATED_RENDER / OCR_ONLY (and synthetic VERIFIED) words. Excluded words are passed separately as `flag_records`, used only for M1/M4 manipulation evidence. |
+| P0-3 | OCR-only documents crashed (`OcrBox` has no `word_id`/`flags`) | `_ocr_box_to_word()` converts OcrBox → word record (unique `ocr-<page>-<x>-<y>` ids). |
+| P0-4 | Header dropped, sections flattened, Title-Case = heading, 12pt pitch | Implicit `contact` header section before the first heading; sections `\n`-joined; typography HEADING lines (size ratio or bold+caps, ≤5 words, same tier as alias headings) start sections; measured line pitch; heading detection needs alias/size/bold (Title-Case alone no longer enough); additive French aliases. |
+| P0-4b | Content tree split on spaces, first project only, no name | Body lines split on `\n`; all project/experience entries; name/title from header block; `Category: a, b` skills; `structure_content_tree_enabled: true`; new frontend "Content Tree" tab with empty state. |
+| P0-5 | DOCX/TXT words all on one synthetic line → no sections | `_synthetic_words()` gives one synthetic line per `clean_text` line (14pt pitch). |
+| P0-6 | Negative pairs suppressed stated skills; every word normalised; tokens not in output | Negative pairs only block FUZZY merges; skills come from skills section / content tree (fallback: exact dictionary hits); new `Phase1Output.normalised_tokens` (attested in `report_hash`); `invariants`/`unmapped_rate` lifted correctly. `structure_content_tree` also attested in `report_hash`. |
+| P0-7 | Verifier hashed `normalised_tokens=[]`, verified seal over the wrong bytes with no key, L2 rebuilt empty output, L3 read raw bytes after CDR | L1 uses `compute_report_hash` itself + verifies Ed25519 over `seal_payload()` with `public_key_b64()`; L2 rebuilds real sections/tokens/skills/verdict; L3 re-reads sanitized bytes when CDR applied; `verify_all` wired into both pipelines behind `verifier_enabled` (default false in Config **and** config.yaml) → `VERIFIER_RESULT` log entry. |
+| P0-8 | Async path skipped scan/audit writes for BLOCKED/REJECTED/EXPIRED/FAILED | Shared `_audit()` / `_persist_blocked_scan()` used by sync and async paths. |
+
+All changes additive (new optional fields, new helpers, new params with defaults); no table/column/field/hybrid layer removed. Tests: `tests/test_p0_fixes.py`.
