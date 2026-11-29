@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+from typing import List, Tuple
+
+import pymupdf
+
+from stages.s2_verify.rules_engine import scan_document_texts
+
+
+def scan_injection_sources(
+    doc: pymupdf.Document,
+    all_injection_texts: List[str],
+) -> Tuple[bool, float]:
+    """3.9 Injection scan on metadata, links, annotations + visible text.
+    Returns (strong, weak_score)."""
+    try:
+        meta = doc.metadata or {}
+        for v in meta.values():
+            if isinstance(v, str):
+                all_injection_texts.append(v)
+    except Exception:
+        pass
+    for page in doc:
+        try:
+            for link in page.get_links() or []:
+                for v in (link.get("uri"), link.get("text")):
+                    if isinstance(v, str):
+                        all_injection_texts.append(v)
+        except Exception:
+            continue
+        try:
+            for annot in page.annots() or []:
+                try:
+                    info = annot.info or {}
+                    t = info.get("content", "")
+                    if isinstance(t, str):
+                        all_injection_texts.append(t)
+                except Exception:
+                    continue
+        except Exception:
+            continue
+
+    strong, weak = scan_document_texts(all_injection_texts)
+    return strong, weak
