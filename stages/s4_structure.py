@@ -717,11 +717,20 @@ def _build_lines(word_records, cfg) -> List[Line]:
     raw_bands: Dict[Tuple[int, float], List] = {}
     band_order: List[Tuple[int, float]] = []
 
+    _gutter = bool(getattr(cfg, "column_gutter_detection", False))
     for pg in sorted(page_words):
         tol = _line_tol(pg)
-        wrs_sorted_y = sorted(page_words[pg], key=lambda w: w.bbox[1])
+        if _gutter:
+            # ADR-039 P3-21: group by y-centre, tolerance relative to font height
+            wrs_sorted_y = sorted(page_words[pg], key=lambda w: (w.bbox[1] + w.bbox[3]) / 2.0)
+        else:
+            wrs_sorted_y = sorted(page_words[pg], key=lambda w: w.bbox[1])
         for wr in wrs_sorted_y:
-            y0 = wr.bbox[1]
+            if _gutter:
+                y0 = (wr.bbox[1] + wr.bbox[3]) / 2.0
+                tol = max(2.0, 0.5 * (wr.bbox[3] - wr.bbox[1]))
+            else:
+                y0 = wr.bbox[1]
             matched_key = None
             # Scan open bands for this page (they are ordered by insertion,
             # roughly ascending y, so the first match is usually the right one)
@@ -786,6 +795,11 @@ def _build_lines(word_records, cfg) -> List[Line]:
                 breaks.append(min(cl))
         page_col_breaks[pg] = sorted(breaks)
 
+    if _gutter:
+        # ADR-039 P3-21: columns from vertical whitespace gutters, per page
+        from stages.layout_gutters import page_gutter_breaks
+        page_col_breaks = page_gutter_breaks(word_records)
+
     def _col_id(pg: int, x0: float) -> int:
         breaks = page_col_breaks.get(pg, [])
         return sum(1 for bp in breaks if x0 >= bp)
@@ -798,7 +812,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
     for bk, bwrs in raw_bands.items():
         pg, y_rep = bk
         for wr in bwrs:
-            cid = _col_id(pg, wr.bbox[0])
+            cid = _col_id(pg, (wr.bbox[0] + wr.bbox[2]) / 2.0 if _gutter else wr.bbox[0])
             lk = (pg, y_rep, cid)
             line_dict.setdefault(lk, []).append(wr)
 

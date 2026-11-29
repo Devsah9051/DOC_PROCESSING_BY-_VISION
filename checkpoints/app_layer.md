@@ -163,5 +163,5 @@ GATE_DECISION, SEAL, FILE_STATE_UPDATE, HUMAN_DECISION, TOMBSTONE, CHECKPOINT
 
 ## Checkpoint Status
 **Status:** OPERATIONAL
-**Last Verified:** 2026-11-29 — All seal tests pass; pipeline tests: 296 total (383 passed, 0 skipped with a reachable DB)
+**Last Verified:** 2026-11-29 — All seal tests pass; pipeline tests: 296 total (394 passed, 0 skipped with a reachable DB)
 **Next Review:** When DB pool lifecycle changes

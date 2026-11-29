@@ -569,6 +569,8 @@ def _reading_order_text(words: List[MatchedWord]) -> str:
     """
     if not words:
         return ""
+    if getattr(config, "column_gutter_detection", False):
+        return _reading_order_text_gutter(words)
 
     # Estimate y-band tolerance from median line height
     heights = [w.bbox[3] - w.bbox[1] for w in words if w.bbox[3] > w.bbox[1]]
@@ -612,3 +614,25 @@ def _reading_order_text(words: List[MatchedWord]) -> str:
 
 def _sort_column(words):
     return sorted(words, key=lambda w: (round(w.bbox[1]) / 10, round(w.bbox[0])))
+
+
+def _reading_order_text_gutter(words: List[MatchedWord]) -> str:
+    """ADR-039 P3-21 (column_gutter_detection): per page, columns from
+    vertical whitespace gutters; each column read top-to-bottom with lines
+    grouped by y-centre relative to font height; pages in order."""
+    from stages.layout_gutters import gutter_breaks, column_of, group_lines_by_centre
+    by_page: dict[int, list] = defaultdict(list)
+    for w in words:
+        if w.text.strip():
+            by_page[w.page].append(w)
+    out: List[str] = []
+    for pg in sorted(by_page):
+        pw = by_page[pg]
+        breaks = gutter_breaks(pw)
+        cols: dict[int, list] = defaultdict(list)
+        for w in pw:
+            cols[column_of((w.bbox[0] + w.bbox[2]) / 2.0, breaks)].append(w)
+        for cid in sorted(cols):
+            for line in group_lines_by_centre(cols[cid]):
+                out.append(" ".join(w.text for w in line if w.text.strip()))
+    return "\n".join(out)

@@ -144,7 +144,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | `tests/test_seal.py` | 2 tests — seal roundtrip, deterministic fields |
 | `tests/test_log_chain.py` | 3 tests — append_log chain, verify_chain true, verify_chain detects tampering (skipped without PostgreSQL) |
 
-**Total: 383 tests (383 passed; Postgres-marked tests run against a reachable DB in throwaway schemas, else skip).**
+**Total: 394 tests (394 passed; Postgres-marked tests run against a reachable DB in throwaway schemas, else skip).**
 
 **Command:** `DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest`
 
@@ -716,7 +716,7 @@ Real PaddleOCR never produced boxes in this environment (PaddleOCR 2.10 has no `
 | 11 | Defensive OcrBox → WordRecord in `extract_structure`; R11/F1 format set computed once; F3 only same page + same line with ≥ 25 % overlap; JD aliases `requirements`, `qualifications required`, `responsibilities`, `missions`; `[tool.pytest.ini_options] testpaths = ["tests"]`. |
 
 ### Operational note
-Full-page PaddleOCR 2.x on CPU with oneDNN off takes ~33 s per page on the reference machine, above `ocr_timeout: 30` (ADR-015 thresholds unchanged). With the default timeout the full-page OCR call times out, the page is treated as not-OCRed and words keep the render witness. Raise `ocr_timeout` (or run OCR on faster hardware / PaddleOCR 3.x) for the OCR witness to apply on every upload.
+Full-page PaddleOCR 2.x on CPU with oneDNN off takes ~33 s per page on the reference machine, above `ocr_timeout: 30` (ADR-015 thresholds unchanged). With the default timeout the full-page OCR call times out, the page is treated as not-OCRed and words keep the render witness. Raise `ocr_timeout` (or run OCR on faster hardware / PaddleOCR 3.x) for the OCR witness to apply on every upload. **Superseded by ADR-039 P1-5:** with paddleocr 3.4.1 + paddlepaddle 3.2.2 and mobile PP-OCRv5 models, a full page takes ~6 s, well inside `ocr_timeout: 30`, so the OCR witness now applies.
 
 Tests: `tests/test_phase1_remaining.py`. Total 296 tests (293 passed, 3 skipped).
 
@@ -725,7 +725,7 @@ Tests: `tests/test_phase1_remaining.py`. Total 296 tests (293 passed, 3 skipped)
 
 ## Decision ADR-039: False Positives, OCR Speed/Parity, Contradictions, Reliability
 
-**Status:** Implemented (P0, P1-6/7/8, P2-10..14, P3-16..20/22/23); deferred items listed below
+**Status:** Implemented (all items)
 **Scope:** `app/scanner.py`, `stages/s1_intake.py`, `stages/s2_verify/rules_engine.py`, `stages/s2_verify/__init__.py`, `stages/s2_verify/ocr_gate.py`, `stages/s2_verify/ocr_service.py`, `stages/s2_verify/ocr.py`, `stages/s3_govern.py`, `app/seal.py`, `app/verifier.py`, `app/log.py`, `app/jobs.py`, `app/main.py`, `app/db.py`, `app/pipeline.py`
 
 ### P0: false positives (direct bug fixes)
@@ -753,16 +753,21 @@ Corpus (66 PDFs, `scripts/validate/corpus_measure.py`, results not committed), b
 - **`ocr_audit_min_one_page`** (default `true`, the previous behaviour). Set to `false`, ~`audit_rate` of *documents* get one audited page (deterministic by sha256).
 - **Async parity:** async Stage 2 calls the same `OCRService.batch_ocr_page` (timeout + circuit breaker) through `ocr_page_boxes`. Regions are decided on the loop thread.
 - **Environment:** `/health` reports the PaddleOCR / Paddle pair (`supported_pair`, `onednn_workaround`).
-- **Deferred:** aligning the environment, i.e. installing a supported paddleocr/paddlepaddle pair. It needs explicit user approval before any package install or downgrade.
+- **Environment aligned (approved):** paddleocr 3.4.1 + paddlepaddle 3.2.2 (oneDNN on), a supported pair. Notes on the change:
+  - paddlepaddle 2.6 + paddleocr 2.10 was rejected: Paddle 2.6 is built for numpy 1.x, and the project needs numpy 2.
+  - Paddle 3.3.x crashes in oneDNN with the 3.x models.
+  - PaddleX pins `pyyaml==6.0.2`, so the project floor moved from 6.0.4 to 6.0.2.
+  - The 3.x pipeline is built lean: `PP-OCRv5_mobile_det` + `en_PP-OCRv5_mobile_rec`, batched recognition, no orientation/unwarping models.
+  - Full-page OCR on 3 corpus CVs (`scripts/validate/ocr_bench.py`) went from 43.2 / 17.9 / 61.9 s (mean 41.0) to 5.7 / 3.6 / 8.9 s (mean 6.1). Accents are now recognised correctly. The ADR-038 oneDNN-off workaround remains for unsupported pairs only.
 
 ### P2: contradictions resolved
 - **ADR-027 correction:** the OCR timeout did not bound latency before this ADR (the `with ThreadPoolExecutor` block waited for the worker). It now returns on time.
-- **ADR-028 correction:** async OCR used `ocr_region` per region, without timeout or circuit breaker. It now uses the same OCR service as sync. **Deferred:** the `ProcessPoolExecutor` created in `app/main.py` is still unused (`_cpu_page_work` is not wired). A benchmark decides whether to wire or remove it.
+- **ADR-028 correction:** async OCR used `ocr_region` per region, without timeout or circuit breaker. It now uses the same OCR service as sync. **Deferred:** the `ProcessPoolExecutor` created in `app/main.py` is still unused (`_cpu_page_work` is not wired). **Resolved:** removed. The benchmark (`scripts/benchmark_process_pool.py`, 13 corpus pages, 4,390 words) measured ghost diff + contrast at 20 ms/page inline (0.26 s total) against 0.42 s with 2 workers and 0.46 s with 4, because image pickling dominates. `process_pool` stays `None` for API compatibility.
 - **ADR-029 correction:** the near-duplicate service received `""` instead of the clean artifact hash. It now receives `clean_artifact_sha256`. A near-dup lifts CLEAN -> REVIEW.
 - **ADR-032 correction:** Stage 3 scored with separate severity weights. `unified_scoring` (default `false`) makes Stage 3 use the Stage 2 RULES registry (one weight per rule family), so both stages report the same total. Thresholds are unchanged, and Stage 3 still never downgrades a Stage 2 QUARANTINE.
 - **Seal key id:** see ADR-040 step 1.
 - **CDR docstring:** targeted PDF CDR removes annotations only. It is dormant for PDFs while every PDF Medium rule is Informational.
-- **Deferred:** real per-stage SSE progress (an engine progress callback). Today the SSE events still use the job's total elapsed time.
+- **Real SSE progress:** `_phase1_engine(progress=...)` emits `running` and `done` per stage with the engine's measured `timings_ms`, from both drivers, and callback errors never break the pipeline. The job manager forwards these thread-safely as SSE events. The final events carry each stage's real time, and `canonicalise` / `provenance_status` / `relations` map to `normalised_tokens`.
 
 ### P3: reliability
 - **Uploads:** streamed in 1 MiB chunks. A 413 is returned above `max_bytes` before the body is buffered.
@@ -777,7 +782,7 @@ Corpus (66 PDFs, `scripts/validate/corpus_measure.py`, results not committed), b
 - **Cache:** cache hits are audited (`GATE_DECISION` / `CACHE_HIT` with the cached tier). The cache is read once per upload: Stage 1 reads it and the pre-gate reuses the result.
 - **Dead code:** `_fail_closed` removed.
 - **Postgres tests:** the `postgres` marker runs these tests in a throwaway schema and skips them when the DB is unreachable. They cover the cache with `parser_build_id`, `scan_result_insert_full`, `audit_insert`, every `LOG_ENTRY_KINDS` value, `append_log_many` + `verify_chain`, and `job_results`.
-- **Deferred:** column gutter detection (`column_gutter_detection`). Phase 0 already fixed two-column reading order.
+- **Gutter columns:** `column_gutter_detection` (default `false`), in `stages/layout_gutters.py`. Columns are found per page from vertical whitespace gutters (x-projection; width >= 2x median char width; empty over >= 60% of the text height; each side holds >= 25% of the characters, so right-aligned dates never form a column). Lines are grouped by y-centre relative to font height. It is used by Stage 2 reading order and Stage 4 line building, and hashes change only with the flag on. This also fixes the flag-off behaviour of reading column 0 across all pages before column 1.
 
 ### Incident (2026-11-29)
 `tests/test_log_chain.py` ran `TRUNCATE TABLE append_only_log` in the database that `DATABASE_URL` points at. Previously it was skipped. Once the `.env` loader exported `DATABASE_URL` during a test run, it executed against the local dev database (`localhost:5433/egca`) and emptied its audit log. The fixture now runs in a throwaway schema and never touches real tables, and no test truncates a real table any more. The dev log cannot be restored from this repository; restore it from a database backup if one exists.
@@ -829,4 +834,4 @@ The Phase 2 typed extraction (field provenance, completeness, spans, confidence)
 ### Step 4
 ADR-039 completed as listed above.
 
-Tests: 383 passed (including Postgres-marked tests against a live DB in throwaway schemas).
+Tests: 394 passed (including Postgres-marked tests against a live DB in throwaway schemas).

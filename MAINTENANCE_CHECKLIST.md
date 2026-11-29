@@ -148,7 +148,7 @@
 ## Test Status
 | Metric | Value |
 |--------|-------|
-| Total tests | 296 (383 passed, 0 skipped with a reachable DB) |
+| Total tests | 296 (394 passed, 0 skipped with a reachable DB) |
 | Passed | 208 |
 | Failed | 2 (pre-existing pipeline environment failures without full DB/OCR setup) |
 | Skipped | 0 |

@@ -138,9 +138,9 @@ STAGE_OUTPUT_KEYS: dict[str, dict[str, str]] = {
         "record_root": "structure_record_root",
     },
     "normalise": {
-        "canonicalise": "tokens",
-        "provenance_status": "tokens",
-        "relations": "tokens",
+        "canonicalise": "normalised_tokens",
+        "provenance_status": "normalised_tokens",
+        "relations": "normalised_tokens",
         "invariants": "invariants",
         "report_hash": "report_hash",
         "seal": "signature",
@@ -149,6 +149,19 @@ STAGE_OUTPUT_KEYS: dict[str, dict[str, str]] = {
 }
 
 PII_MASK_KEYS = {"sanitized_bytes", "file_bytes"}
+
+# Engine stage key -> (UI stage, sub-tasks it covers)  (ADR-039 P2-15)
+ENGINE_STAGE_TASKS: dict[str, tuple[str, list[str]]] = {
+    "stage1_intake": ("intake", STAGE_SUBTASKS["intake"]),
+    "stage3_pre_gate": ("govern", ["pre_gate"]),
+    "stage2_verify": ("verify", STAGE_SUBTASKS["verify"]),
+    "stage3_post_gate": ("govern", ["suspicion", "file_state", "audit_write"]),
+    "stage4_structure": ("structure", STAGE_SUBTASKS["structure"]),
+    "stage5_normalise": ("normalise", STAGE_SUBTASKS["normalise"]),
+}
+TASK_ENGINE_STAGE: dict[tuple[str, str], str] = {
+    (ui, t): eng for eng, (ui, tasks) in ENGINE_STAGE_TASKS.items() for t in tasks
+}
 
 
 def _mask_output(value: Any) -> Any:
@@ -255,28 +268,57 @@ class JobManager:
             for task in tasks:
                 await self._emit(job, stage, task, "pending")
 
+        # Real per-stage progress from the engine (called from worker threads)
+        loop = asyncio.get_running_loop()
+        stage_clock: dict[str, dict] = {}
+
+        def progress(engine_stage: str, status: str, ms=None) -> None:
+            ui = ENGINE_STAGE_TASKS.get(engine_stage)
+            if ui is None:
+                return
+            now = time.time()
+            clock = stage_clock.setdefault(engine_stage, {})
+            if status == "running":
+                clock["started_at"] = now
+            else:
+                clock["ended_at"] = now
+                clock["ms"] = ms
+            ui_stage, tasks = ui
+            for task in tasks:
+                event = SubTaskEvent(
+                    job_id=job.job_id, stage=ui_stage, task=task, status=status,
+                    started_at=clock.get("started_at"),
+                    ended_at=clock.get("ended_at") if status != "running" else None,
+                    ms=ms if status != "running" else None,
+                )
+                loop.call_soon_threadsafe(job.queue.put_nowait, event)
+
         try:
             output = await run_phase1_async(
                 file_bytes, filename, upload_id,
                 process_pool=self._process_pool,
                 thread_pool=self._thread_pool,
+                progress=progress,
             )
             result = output.model_dump()
             job.result = result
             job.status = "complete"
+            timings = result.get("timings_ms") or {}
 
-            # Emit done per stage, distributing sub-task outputs
+            # Distribute sub-task outputs with each stage's REAL timing
             for stage, tasks in STAGE_SUBTASKS.items():
                 for task in tasks:
                     out = _extract_output(stage, task, result)
+                    eng = TASK_ENGINE_STAGE.get((stage, task))
+                    clock = stage_clock.get(eng, {})
                     await self._emit(
                         job,
                         stage,
                         task,
                         "done",
-                        started_at=t0,
-                        ended_at=time.time(),
-                        ms=round((time.time() - t0) * 1000, 2),
+                        started_at=clock.get("started_at", t0),
+                        ended_at=clock.get("ended_at", time.time()),
+                        ms=timings.get(eng, clock.get("ms")),
                         output=out,
                     )
 

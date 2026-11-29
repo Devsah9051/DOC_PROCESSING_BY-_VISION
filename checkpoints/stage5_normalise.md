@@ -124,5 +124,5 @@
 
 ## Checkpoint Status
 **Status:** OPERATIONAL — spec Section 9 core features implemented
-**Last Verified:** 2026-11-29 — All 13 Stage 5 tests pass; 296 total tests (383 passed, 0 skipped with a reachable DB)
+**Last Verified:** 2026-11-29 — All 13 Stage 5 tests pass; 296 total tests (394 passed, 0 skipped with a reachable DB)
 **Next Review:** When taxonomy is expanded or verifier integration needed

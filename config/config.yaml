@@ -119,6 +119,7 @@ circuit_open_seconds: 60
 
 # OCR service (ADR-027)
 ocr_timeout: 30
+column_gutter_detection: false  # ADR-039 P3-21: per-page vertical-whitespace gutter columns (default off)
 unified_scoring: false   # ADR-039 P2-13: Stage 3 scores with the Stage 2 RULES weights (default off)
 job_ttl_seconds: 3600    # ADR-039 P3-17: evict finished in-memory jobs after this many seconds
 ocr_audit_min_one_page: true  # ADR-039 P1-7: false = sample ~audit_rate of DOCUMENTS

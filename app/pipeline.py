@@ -416,7 +416,7 @@ class _VerifyRequest:
         self.sha256 = sha256
 
 
-def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
+def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=None):
     """Single pipeline engine shared by run_phase1 and run_phase1_async (P2).
 
     Flow per Section 2: Stage 1 Upload -> Stage 3 pre-gate -> Stage 2 Verify ->
@@ -431,14 +431,34 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
         "rules_version": config.rules_version,
     }
 
+    started: set = set()
+
+    def _emit(stage: str, status: str, ms=None):
+        """Real per-stage progress (ADR-039 P2-15); never breaks the pipeline."""
+        if progress is None:
+            return
+        try:
+            progress(stage, status, ms)
+        except Exception:
+            pass
+
+    def start(stage: str) -> float:
+        started.add(stage)
+        _emit(stage, "running")
+        return _now_ms()
+
     def record(stage: str, start: float):
+        if stage not in started:
+            started.add(stage)
+            _emit(stage, "running")
         duration = round((_now_ms() - start), 2)
         timings_ms[stage] = duration
         record_stage(stage, "ok", duration)
+        _emit(stage, "done", duration)
 
     # ---- Stage 1: Intake ----
     sha256 = original_sha256(file_bytes)
-    t0 = _now_ms()
+    t0 = start("stage1_intake")
     doc = None
     try:
         ctx = intake(file_bytes, filename, upload_id, config)
@@ -514,7 +534,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
         return out
 
     # ---- Stage 3 pre-gate (before Stage 2 verify) ----
-    t0 = _now_ms()
+    t0 = start("stage3_pre_gate")
     scan_findings_dicts = _scan_findings_dicts(ctx)
     # Stage 1 already read the result cache (READY = miss): read it once (P3-20)
     pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts,
@@ -550,7 +570,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
         clean_artifact_sha256 = clean_hash(block_hashes) if block_hashes else clean_hash([])
         record("stage2_verify", t0)  # record timing even though skipped
     else:
-        t0 = _now_ms()
+        t0 = start("stage2_verify")
         try:
             result = yield _VerifyRequest(doc, sha256)
             (_page_reports, flags, matched, ocr_only, clean_text, verdict,
@@ -565,7 +585,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             return out
 
     # ---- Stage 3 post-gate (after Stage 2) ----
-    t0 = _now_ms()
+    t0 = start("stage3_post_gate")
     file_state = None
     try:
         quarantine_payload = None
@@ -610,7 +630,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
     downstream_words = _clean_words(matched, ocr_only)
     _as_of_d = as_of_from_uploaded_at(ctx.uploaded_at)
     as_of_iso = _as_of_d.isoformat() if _as_of_d else None
-    t0 = _now_ms()
+    t0 = start("stage4_structure")
     try:
         structure_result = extract_structure(
             clean_text,
@@ -629,7 +649,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
                                            pii_ref="", track=ctx.track, lines=[], proposer=None, content_tree=None)
 
     # ---- Stage 5: Normalise + Seal ----
-    t0 = _now_ms()
+    t0 = start("stage5_normalise")
     try:
         taxonomy = load_taxonomy()
         skills = normalise_tokens(
@@ -685,9 +705,9 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
         return out
 
 
-def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output:
+def run_phase1(file_bytes: bytes, filename: str, upload_id: str, progress=None) -> Phase1Output:
     """ENTRY: run_phase1(file_bytes, filename, upload_id) - sync driver."""
-    gen = _phase1_engine(file_bytes, filename, upload_id)
+    gen = _phase1_engine(file_bytes, filename, upload_id, progress=progress)
     batch = LogBatch()
     with batching(batch):
         try:
@@ -719,7 +739,8 @@ def _engine_step(gen, mode: str, value=None):
         return (_ENGINE_DONE, stop.value)
 
 
-async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, process_pool=None, thread_pool=None) -> Phase1Output:
+async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, process_pool=None, thread_pool=None,
+                           progress=None) -> Phase1Output:
     """Async driver: same engine; only Stage 2 runs on the event loop
     (page-level concurrency). Every other engine step (intake, scanning, gates,
     Stages 4-5, sealing, DB writes) runs in a worker thread via
@@ -727,7 +748,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
     sequential, so the pymupdf document is never used concurrently."""
     import asyncio
 
-    gen = _phase1_engine(file_bytes, filename, upload_id)
+    gen = _phase1_engine(file_bytes, filename, upload_id, progress=progress)
     batch = LogBatch()
 
     def _step(*args):

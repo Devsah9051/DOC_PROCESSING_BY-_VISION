@@ -145,7 +145,7 @@ Returns block records, flags, matched words, OCR-only words, clean_text, verdict
 
 ## Checkpoint Status
 **Status:** OPERATIONAL (with environment-related test caveats)
-**Last Verified:** 2026-11-29 — All unit tests pass; 296 total tests (383 passed, 0 skipped with a reachable DB)
+**Last Verified:** 2026-11-29 — All unit tests pass; 296 total tests (394 passed, 0 skipped with a reachable DB)
 **Next Review:** When PaddleOCR models are pre-downloaded or thresholds retuned
 
 **ADR-038 (2026-11-29):** OCR witness fixed — PaddleOCR 2.x/3.x compatibility, same-page line-vs-word matching, OCR availability only where OCR ran, region scopes, second look (`ocr_second_look_enabled`). Full-page CPU OCR (~33 s/page) exceeds the default `ocr_timeout` (30 s) on the reference machine.

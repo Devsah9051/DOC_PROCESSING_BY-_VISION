@@ -82,6 +82,7 @@ class Config:
     ocr_timeout: float = 30
     ocr_audit_min_one_page: bool = True  # ADR-039 P1-7 (default = previous behaviour)
     unified_scoring: bool = False  # ADR-039 P2-13: Stage 3 uses the Stage 2 RULES weights
+    column_gutter_detection: bool = False  # ADR-039 P3-21: per-page whitespace-gutter columns
     job_ttl_seconds: int = 3600  # ADR-039 P3-17: in-memory job eviction
     ocr_circuit_failure_threshold: int = 3
     ocr_circuit_open_seconds: int = 30
@@ -161,6 +162,7 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
             ocr_timeout=float(data.get("ocr_timeout", 30)),
             ocr_audit_min_one_page=bool(data.get("ocr_audit_min_one_page", True)),
             unified_scoring=bool(data.get("unified_scoring", False)),
+            column_gutter_detection=bool(data.get("column_gutter_detection", False)),
             job_ttl_seconds=int(data.get("job_ttl_seconds", 3600)),
             ocr_circuit_failure_threshold=int(data.get("ocr_circuit_failure_threshold", 3)),
             ocr_circuit_open_seconds=int(data.get("ocr_circuit_open_seconds", 30)),
