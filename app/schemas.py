@@ -6,7 +6,8 @@ from pydantic import BaseModel
 # --- Status / Risk Tier (Section 7.4) ---
 # Spec uses CLEAN, REVIEW (with SUSPECT status), QUARANTINE.
 Status = Literal["CLEAN", "REVIEW", "QUARANTINE"]
-VerdictStatus = Literal["CLEAN", "REVIEW", "QUARANTINE", "FAILED"]
+# SUPERSEDED / ARCHIVED_INACTIVE: Stage 3 pre-gate lifecycle states (P1-9, additive)
+VerdictStatus = Literal["CLEAN", "REVIEW", "QUARANTINE", "FAILED", "SUPERSEDED", "ARCHIVED_INACTIVE"]
 
 
 class WordRecord(BaseModel):

@@ -378,7 +378,8 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         encrypted = bool(doc.is_encrypted)
 
     # 2.3 cache lookup (sha256 + versions)
-    cached = cache_get(sha, cfg.pipeline_version, cfg.rules_version)
+    from app.hash import parser_build_id as _pbid
+    cached = cache_get(sha, cfg.pipeline_version, cfg.rules_version, _pbid(cfg))
     if cached is not None:
         return IntakeContext(
             outcome="DUPLICATE", sha256=sha, size_bytes=size_bytes, filename=filename,

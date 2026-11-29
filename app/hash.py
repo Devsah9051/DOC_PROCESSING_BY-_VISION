@@ -64,6 +64,35 @@ def idem_hash(version_id: str, parser_build_id: str) -> str:
     return domain_hash("idem", f"{version_id}:{parser_build_id}")
 
 
+def parser_build_id(cfg) -> str:
+    """Domain hash of every config value that affects parsing output (P1-9).
+
+    Used as the result-cache key component (cache read in Stage 1 / Stage 3
+    pre-gate and cache write in Stage 5 use the SAME value).
+    """
+    return domain_hash("parser", {
+        "pipeline": getattr(cfg, "pipeline_version", "1.0.0"),
+        "rules": getattr(cfg, "rules_version", "1.0.0"),
+        "dpi": getattr(cfg, "dpi", 150),
+        "weights": dict(sorted((getattr(cfg, "weights", {}) or {}).items())),
+        "thresholds": {
+            "suspicious": getattr(cfg, "suspicious_score", 5.0),
+            "review": getattr(cfg, "review_threshold", 2.0),
+            "quarantine": getattr(cfg, "quarantine_threshold", 5.0),
+        },
+        "structure": {
+            "layout": bool(getattr(cfg, "structure_layout_enabled", False)),
+            "content_tree": bool(getattr(cfg, "structure_content_tree_enabled", False)),
+            "proposer": bool(getattr(cfg, "structure_proposer_enabled", False)),
+            "verdict_feed": bool(getattr(cfg, "structure_flags_feed_verdict", False)),
+        },
+        "normalise": {
+            "jd": bool(getattr(cfg, "normalise_jd_enabled", False)),
+            "negative_pairs": sorted([sorted(p) for p in (getattr(cfg, "negative_pairs", []) or [])]),
+        },
+    })
+
+
 def original_sha256(file_bytes: bytes) -> str:
     """Plain SHA-256 of file bytes (no domain tag, per spec 4.1 exception)."""
     return hashlib.sha256(file_bytes).hexdigest()

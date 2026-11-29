@@ -66,6 +66,21 @@ URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+")
 LINKEDIN_RE = re.compile(r"linkedin\.com/in/[^\s<>\"]+", re.IGNORECASE)
 GITHUB_RE = re.compile(r"github\.com/[^\s<>\"]+", re.IGNORECASE)
 
+# Date range: "Jan 2020 - Jun 2021", "01/2020 to 03/2021", "2021 – 2024", "2019 - Present"
+_MONTH = r"(?:jan|feb|f[ée]v|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|ao[ûu]|sep|oct|nov|dec|d[ée]c)[a-zéû]*"
+_DATE_ALT = _MONTH + r"\.?\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}/\d{4}|(?<![\d/])\d{4}(?!\d|/|-\d{1,2}(?!\d))"
+_PRESENT_ALT = r"present|current|now|today|ongoing|aujourd['’]hui|pr[ée]sent|actuel(?:lement)?|en\s+cours"
+_RANGE_SEP = r"\s*(?:-|–|—|to|au|à|until)\s*"
+RANGE_RE = re.compile(
+    r"\b(?P<start>" + _DATE_ALT + r")" + _RANGE_SEP + r"(?P<end>" + _DATE_ALT + r"|(?:" + _PRESENT_ALT + r")\b)",
+    re.IGNORECASE,
+)
+_PRESENT_RE = re.compile(r"^(?:" + _PRESENT_ALT + r")$", re.IGNORECASE)
+
+
+def _is_present(raw: str) -> bool:
+    return bool(_PRESENT_RE.match(raw.strip()))
+
 # ---------------------------------------------------------------------------
 # Rule families (Section 8.4)
 # ---------------------------------------------------------------------------
@@ -131,9 +146,13 @@ LABEL_NOT_EVALUATED = "NOT_EVALUATED"
 class WordIndex:
     """Index word records by normalized text for O(1) lookup.
 
-    Replaces the O(n*m) _find_word_id linear scan used in the previous
-    implementation. Also provides spatial queries by bbox.
+    P1-12: links are EXACT word matches only (case-insensitive, surrounding
+    punctuation ignored). A multi-word needle links only when every part
+    matches a word exactly. No substring / "contains" fallback, so a field is
+    never linked to an unrelated word.
     """
+
+    _STRIP = ".,;:!?()[]{}<>\"'|•●◦"
 
     def __init__(self, word_records):
         self._by_text: Dict[str, List[Tuple[str, List[float]]]] = {}
@@ -141,51 +160,57 @@ class WordIndex:
         self._used: Set[str] = set()
 
         for wr in word_records:
-            key = wr.text.strip().lower()
-            self._by_text.setdefault(key, []).append((wr.word_id, list(wr.bbox)))
+            key = self._key(wr.text)
+            if key:
+                self._by_text.setdefault(key, []).append((wr.word_id, list(wr.bbox)))
             self._by_id[wr.word_id] = (wr.text, list(wr.bbox))
 
-    def find(self, needle: str) -> Tuple[Optional[str], List[float]]:
-        """Return first unused (word_id, bbox) matching needle (case-insensitive, substring). Marks as used."""
-        needle_l = needle.strip().lower()
-        if not needle_l:
-            return None, []
+    @classmethod
+    def _key(cls, text: str) -> str:
+        return text.strip().strip(cls._STRIP).lower()
 
-        # Exact match first
-        if needle_l in self._by_text:
-            for wid, bbox in self._by_text[needle_l]:
-                if wid not in self._used:
-                    self._used.add(wid)
-                    return wid, bbox
-
-        # Substring match (needle in word text or word text in needle)
-        for key, entries in self._by_text.items():
-            if needle_l in key or key in needle_l:
-                for wid, bbox in entries:
-                    if wid not in self._used:
-                        self._used.add(wid)
-                        return wid, bbox
-
+    def _first(self, key: str, consume: bool, exclude: Set[str]) -> Tuple[Optional[str], List[float]]:
+        for wid, bbox in self._by_text.get(key, []):
+            if wid in exclude or (consume and wid in self._used):
+                continue
+            return wid, bbox
         return None, []
+
+    def _match(self, needle: str, consume: bool) -> Tuple[Optional[str], List[float]]:
+        key = self._key(needle)
+        if not key:
+            return None, []
+        wid, bbox = self._first(key, consume, set())
+        if wid is not None:
+            if consume:
+                self._used.add(wid)
+            return wid, bbox
+        parts = [self._key(p) for p in needle.split()]
+        parts = [p for p in parts if p]
+        if len(parts) < 2:
+            return None, []
+        picked: List[Tuple[str, List[float]]] = []
+        taken: Set[str] = set()
+        for part in parts:
+            pwid, pbbox = self._first(part, consume, taken)
+            if pwid is None:
+                return None, []
+            picked.append((pwid, pbbox))
+            taken.add(pwid)
+        if consume:
+            self._used.update(taken)
+        boxes = [b for _, b in picked if len(b) >= 4]
+        union = [min(b[0] for b in boxes), min(b[1] for b in boxes),
+                 max(b[2] for b in boxes), max(b[3] for b in boxes)] if boxes else []
+        return picked[0][0], union
+
+    def find(self, needle: str) -> Tuple[Optional[str], List[float]]:
+        """Return first unused exact (word_id, bbox) for needle. Marks as used."""
+        return self._match(needle, consume=True)
 
     def lookup(self, needle: str) -> Tuple[Optional[str], List[float]]:
-        """Return first (word_id, bbox) matching needle WITHOUT marking as used.
-
-        Use for section detection where we want to locate words but not consume
-        them for later field extraction.
-        """
-        needle_l = needle.strip().lower()
-        if not needle_l:
-            return None, []
-
-        if needle_l in self._by_text:
-            return self._by_text[needle_l][0]
-
-        for key, entries in self._by_text.items():
-            if needle_l in key or key in needle_l:
-                return entries[0]
-
-        return None, []
+        """Like find() but WITHOUT marking as used."""
+        return self._match(needle, consume=False)
 
     def mark_used(self, word_id: str) -> None:
         self._used.add(word_id)
@@ -209,7 +234,34 @@ def _parse_date_cached(value: str) -> Optional[date]:
     return result
 
 
+_FR_MONTHS: Dict[str, int] = {
+    "janvier": 1, "janv": 1, "février": 2, "fevrier": 2, "févr": 2, "fevr": 2, "fév": 2, "fev": 2,
+    "mars": 3, "avril": 4, "avr": 4, "mai": 5, "juin": 6, "juillet": 7, "juil": 7,
+    "août": 8, "aout": 8, "septembre": 9, "octobre": 10, "novembre": 11, "décembre": 12,
+    "decembre": 12, "déc": 12,
+}
+
+
 def _parse_date_raw(value: str) -> Optional[date]:
+    v = value.strip().rstrip(".")
+    if re.fullmatch(r"\d{4}", v):  # year-only (P1-10)
+        try:
+            return date(int(v), 1, 1)
+        except ValueError:
+            return None
+    m_my = re.fullmatch(r"(\d{1,2})/(\d{4})", v)
+    if m_my:
+        try:
+            return date(int(m_my.group(2)), int(m_my.group(1)), 1)
+        except ValueError:
+            return None
+    value = re.sub(r"(?i)\bsept\b", "Sep", v.replace(".", ""))
+    mfr = re.match(r"(?i)^([a-zéû]+)\s+(\d{4})$", value)
+    if mfr and mfr.group(1).lower() in _FR_MONTHS:
+        try:
+            return date(int(mfr.group(2)), _FR_MONTHS[mfr.group(1).lower()], 1)
+        except ValueError:
+            return None
     m = MONTH_YEAR_RE.search(value)
     if m:
         try:
@@ -225,6 +277,17 @@ def _parse_date_raw(value: str) -> Optional[date]:
         except Exception:
             continue
     return None
+
+
+def _parse_iso(value) -> Optional[date]:
+    if not value:
+        return None
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -884,15 +947,15 @@ def _build_content_tree(
         pending_header: Optional[str] = None
         for line in lines_exp:
             # Check if line has a date range (start - end)
-            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
+            date_match = RANGE_RE.search(line)
             if date_match:
                 if current_entry:
                     content.experience.append(current_entry)
                 start_raw = date_match.group(1)
                 end_raw = date_match.group(2)
                 start_dt = _parse_date_cached(start_raw)
-                end_dt = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
-                is_present = end_raw.lower() == 'present'
+                end_dt = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
+                is_present = _is_present(end_raw)
                 
                 # Extract org/role from text before the date (or the preceding
                 # header line when the date sits on its own line)
@@ -936,7 +999,7 @@ def _build_content_tree(
         lines_proj = _section_body_lines(proj_section)
         current_proj = None
         for line in lines_proj:
-            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
+            date_match = RANGE_RE.search(line)
             is_bullet = line.startswith(_BULLETS)
             is_tech = bool(re.search(r'\b(tech|stack|language|framework|tool)s?\b', line, re.IGNORECASE))
             if date_match:
@@ -945,8 +1008,8 @@ def _build_content_tree(
                 start_raw = date_match.group(1)
                 end_raw = date_match.group(2)
                 start_dt = _parse_date_cached(start_raw)
-                end_dt = _parse_date_cached(end_raw) if end_raw.lower() != 'present' else None
-                is_present = end_raw.lower() == 'present'
+                end_dt = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
+                is_present = _is_present(end_raw)
                 
                 # Project name from line before date
                 name_part = line[:date_match.start()].strip().rstrip('|•-')
@@ -994,10 +1057,10 @@ def _build_content_tree(
             score = None
             
             # Extract date range
-            date_match = re.search(r'\b([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*([A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|present\b)', line, re.IGNORECASE)
+            date_match = RANGE_RE.search(line)
             if date_match:
                 start_dt = _parse_date_cached(date_match.group(1))
-                end_dt = _parse_date_cached(date_match.group(2)) if date_match.group(2).lower() != 'present' else None
+                end_dt = _parse_date_cached(date_match.group(2)) if not _is_present(date_match.group(2)) else None
             else:
                 start_dt = None
                 end_dt = None
@@ -1228,23 +1291,20 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
 
     # Second pass: detect date ranges (start - end patterns)
     # Look for patterns like "Jan 2020 - Jun 2020" or "Jan 2020 to Jun 2020"
-    range_pattern = re.compile(
-        r"\b(?P<start>[A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*[-–—to]+\s*(?P<end>[A-Za-z]+\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\bpresent\b)",
-        re.IGNORECASE
-    )
+    range_pattern = RANGE_RE
 
     used_tokens = set()
     for m in range_pattern.finditer(clean_text):
         start_raw = m.group("start")
         end_raw = m.group("end")
         start_parsed = _parse_date_cached(start_raw)
-        end_parsed = _parse_date_cached(end_raw) if end_raw.lower() != "present" else None
+        end_parsed = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
         
         # Find matching tokens
         start_wid, start_bbox = index.find(start_raw)
         end_wid, end_bbox = index.find(end_raw)
         
-        is_present = end_raw.lower() == "present"
+        is_present = _is_present(end_raw)
         end_date = as_of_date if is_present else end_parsed
         
         date_intervals.append(DateInterval(
@@ -1304,22 +1364,30 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                 di.end = as_of_date
                 di.is_present = True
 
-    # R8: Future dates
-    today = date.today()
-    for field, parsed in date_fields:
-        if parsed and parsed > today:
-            rule_flags.append(RULE_R8)
-            field.name = "date:future"
+    # R8: Future dates, relative to the upload's as_of date (deterministic;
+    # never date.today()). Without an as_of date R8 is not evaluated.
+    if as_of_date is not None:
+        for field, parsed in date_fields:
+            if parsed and parsed > as_of_date:
+                rule_flags.append(RULE_R8)
+                field.name = "date:future"
+        for di in date_intervals:
+            for iso in (di.start, None if di.is_present else di.end):
+                d = _parse_iso(iso)
+                if d and d > as_of_date and RULE_R8 not in rule_flags:
+                    rule_flags.append(RULE_R8)
 
-    # R9: End before start (consecutive dates)
-    parsed_sorted = sorted(
-        [(f, d) for f, d in date_fields if d],
-        key=lambda x: x[1],
-    )
-    for i in range(1, len(parsed_sorted)):
-        if parsed_sorted[i][1] < parsed_sorted[i - 1][1]:
-            rule_flags.append(RULE_R9)
-            parsed_sorted[i][0].name = "date:end_before_start"
+    # R9: End before start - validated per interval (end >= start), not by
+    # comparing a sorted list (which can never decrease).
+    for di in date_intervals:
+        d_start, d_end = _parse_iso(di.start), _parse_iso(di.end)
+        if d_start and d_end and not di.is_present and d_end < d_start:
+            if RULE_R9 not in rule_flags:
+                rule_flags.append(RULE_R9)
+            fields.append(SchemaField(
+                name="date:end_before_start", value=di.raw_text,
+                word_ids=list(di.word_ids), bbox=list(di.bbox),
+            ))
 
     # R11: Inconsistent date formats
     formats_seen = set()
@@ -1482,13 +1550,21 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
                 rule_flags.append(RULE_R7)
                 break
 
-    # R10: Employment gap > 6 months between consecutive date interval starts
-    dated_starts = sorted([_parse_date_cached(di.start) for di in date_intervals if di.start])
-    for i in range(1, len(dated_starts)):
-        gap_days = (dated_starts[i] - dated_starts[i - 1]).days
-        if gap_days > 180:  # ~6 months
+    # R10: Employment gap > 6 months between the END of one range and the
+    # START of the next (ranges ordered by start; overlaps are not gaps).
+    ranges = []
+    for di in date_intervals:
+        d_start = _parse_iso(di.start)
+        d_end = as_of_date if di.is_present else _parse_iso(di.end)
+        if d_start and d_end and d_end >= d_start:
+            ranges.append((d_start, d_end))
+    ranges.sort()
+    covered_until = None
+    for d_start, d_end in ranges:
+        if covered_until is not None and (d_start - covered_until).days > 180:  # ~6 months
             rule_flags.append(RULE_R10)
             break
+        covered_until = d_end if covered_until is None else max(covered_until, d_end)
 
     # F1: Mixed date formats (date intervals use inconsistent formats)
     date_formats = set()
@@ -1573,24 +1649,34 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     # ------------------------------------------------------------------
     # Upgrade conservation ledger to line/char-level (placed vs unplaced)
     # ------------------------------------------------------------------
-    total_chars = sum(len(s.text) for s in sections)
-    if config.structure_layout_enabled:
-        # Count chars in lines that are placed in sections (excluding PAGE_FURNITURE)
-        placed_chars = sum(
-            len(l.text) for l in lines 
-            if l.line_class != "PAGE_FURNITURE" and l.word_ids
-        )
-        # Ensure placed_chars <= total_chars (some lines may not be in sections)
-        placed_chars = min(placed_chars, total_chars)
-    else:
-        # Fallback: all text is considered placed
-        placed_chars = total_chars
-    unplaced_chars = max(0, total_chars - placed_chars)
+    # P1-11: total = every extracted line; placed = lines that actually landed
+    # in a section; anything dropped (page furniture, lines outside any
+    # section) shows up as unplaced.
+    section_word_ids: Set[str] = set()
+    section_line_ranges: List[Tuple[int, int]] = []
+    for sec in sections:
+        section_word_ids.update(sec.word_ids)
+        section_line_ranges.append((sec.start_line, sec.end_line))
+    placed_idx: List[int] = []
+    unplaced_idx: List[int] = []
+    for i, l in enumerate(lines):
+        if l.line_class == "PAGE_FURNITURE":
+            placed = False
+        elif l.word_ids:
+            placed = all(w in section_word_ids for w in l.word_ids)
+        else:
+            placed = any(a <= i <= b for a, b in section_line_ranges)
+        (placed_idx if placed else unplaced_idx).append(i)
+    total_chars = sum(len(l.text) for l in lines)
+    placed_chars = sum(len(lines[i].text) for i in placed_idx)
+    unplaced_chars = total_chars - placed_chars
     ledger_entry("conservation_line_char_level", {
         "total_chars": total_chars,
         "placed_chars": placed_chars,
         "unplaced_chars": unplaced_chars,
         "line_count": len(lines),
+        "placed_lines": len(placed_idx),
+        "unplaced_line_indices": unplaced_idx,
     })
 
     # ------------------------------------------------------------------

@@ -4,7 +4,7 @@ from typing import Optional
 
 from app import db
 from app.config import config
-from app.hash import idem_hash, state_hash, domain_hash
+from app.hash import idem_hash, state_hash, domain_hash, parser_build_id as compute_parser_build_id
 from app.log import append_log
 from app.schemas import (
     Verdict, FileState, Finding,
@@ -88,17 +88,7 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
 
     # Idempotency key (Section 7.2, 4.1): SHA-256(egca/idem/v1 + 0x00 + version_id + ":" + parser_build_id)
     # parser_build_id is a domain hash of all config values that affect parsing output.
-    parser_build_id = domain_hash("parser", {
-        "pipeline": getattr(config, "pipeline_version", "1.0.0"),
-        "rules": getattr(config, "rules_version", "1.0.0"),
-        "dpi": getattr(config, "dpi", 150),
-        "weights": dict(sorted(getattr(config, "weights", {}).items())),
-        "thresholds": {
-            "suspicious": getattr(config, "suspicious_score", 5.0),
-            "review": getattr(config, "review_threshold", 2.0),
-            "quarantine": getattr(config, "quarantine_threshold", 5.0),
-        },
-    })
+    parser_build_id = compute_parser_build_id(config)
     idem_key = idem_hash(upload_id, parser_build_id)
 
     # Check idempotency / result cache
@@ -120,16 +110,6 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
         for f in scan_findings:
             if f.get("severity") == "Medium":
                 review_findings.append(f)
-    if review_findings:
-        append_log("GATE_DECISION", {
-            "upload_id": upload_id,
-            "sha256": sha256,
-            "decision": "PRE_GATE_REVIEW",
-            "review_findings": [f["rule_id"] for f in review_findings],
-            "idem_key": idem_key,
-        })
-        return {"proceed": True, "reason": "pre_gate_review", "review_findings": review_findings}
-
     # Epoch fencing (Section 7.2): reject older versions
     version_service = get_version_service(config)
     if not version_service.is_latest_version(sha256, version_seq):
@@ -137,7 +117,7 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
             "upload_id": upload_id, "sha256": sha256,
             "decision": "SUPERSEDED", "idem_key": idem_key,
         })
-        return {"proceed": False, "reason": "superseded_by_newer_version"}
+        return {"proceed": False, "reason": "superseded_by_newer_version", "state": "SUPERSEDED"}
 
     # State watcher (Section 7.2): JOB_CLOSED / APPLICATION_WITHDRAWN -> ARCHIVED_INACTIVE
     job_service = get_job_service(config)
@@ -147,7 +127,18 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
             "upload_id": upload_id, "sha256": sha256,
             "decision": "ARCHIVED_INACTIVE", "reason": job_reason, "idem_key": idem_key,
         })
-        return {"proceed": False, "reason": f"archived_inactive: {job_reason}"}
+        return {"proceed": False, "reason": f"archived_inactive: {job_reason}", "state": "ARCHIVED_INACTIVE"}
+
+    # P1-9: Medium Stage 1 findings -> REVIEW, but only AFTER version/job checks
+    if review_findings:
+        append_log("GATE_DECISION", {
+            "upload_id": upload_id,
+            "sha256": sha256,
+            "decision": "PRE_GATE_REVIEW",
+            "review_findings": [f["rule_id"] for f in review_findings],
+            "idem_key": idem_key,
+        })
+        return {"proceed": True, "reason": "pre_gate_review", "review_findings": review_findings}
 
     append_log("GATE_DECISION", {
         "upload_id": upload_id,

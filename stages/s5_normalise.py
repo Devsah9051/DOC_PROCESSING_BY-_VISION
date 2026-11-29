@@ -11,7 +11,7 @@ from rapidfuzz import fuzz
 
 from app.config import config
 from app.db import cache_insert
-from app.hash import norm_hash, state_hash
+from app.hash import norm_hash, state_hash, parser_build_id
 from app.seal import seal_fields
 from app.schemas import (
     Phase1Output, WordRecord, FileState, StructureResult,
@@ -427,4 +427,5 @@ def write_cache(sha256: str, output: Phase1Output):
         output.versions.get("pipeline_version", config.pipeline_version),
         output.versions.get("rules_version", config.rules_version),
         output.model_dump_json(),
+        parser_build_id(config),
     )

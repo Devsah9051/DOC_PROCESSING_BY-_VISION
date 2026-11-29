@@ -260,6 +260,27 @@ def _persist_blocked_scan(ctx, sha256: str) -> None:
         _log_db_error("scan_result_insert_full", exc)
 
 
+def _pre_gate_stop_output(upload_id: str, sha256: str, pre_result: dict, timings_ms: dict, versions: dict) -> Phase1Output:
+    """P1-9: SUPERSEDED / ARCHIVED_INACTIVE are lifecycle states, not FAILED."""
+    state = pre_result.get("state")
+    if state not in ("SUPERSEDED", "ARCHIVED_INACTIVE"):
+        out = _failed_output(sha256, pre_result["reason"], timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
+        _audit(upload_id, sha256, "FAILED", ["PRE_GATE_STOP"], out)
+        return out
+    out = Phase1Output(
+        sections=[], tokens=[],
+        verdict=Verdict(status=state, score=0.0, rules=[state], reasons=[pre_result["reason"]]),
+        versions=versions, timings_ms=timings_ms, prev_hash=sha256,
+        report_hash="", signature="", raw_sha256=sha256,
+    )
+    out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
+    out.signature = seal_fields(out.report_hash, "", versions)
+    _audit(upload_id, sha256, state, [state], out)
+    return out
+
+
 def _failed_output(sha256: str, reason: str, timings_ms: dict) -> Phase1Output:
     """Programming errors and unexpected failures → FAILED, never QUARANTINE (Section 6.13, 11)."""
     verdict = Verdict(
@@ -436,7 +457,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
         }
         for f in (ctx.scan_findings or [])
     ]
-    pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts)
+    pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts, version_seq=getattr(ctx, "version_seq", 0))
     record("stage3_pre_gate", t0)
     if pre_result.get("cached_output") is not None:
         try:
@@ -445,9 +466,7 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             _log_db_error("cache_validate", exc)
             # Fall through to normal processing
     if not pre_result["proceed"]:
-        out = _failed_output(sha256, pre_result["reason"], timings_ms)
-        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-        out.signature = seal_fields(out.report_hash, "", versions)
+        out = _pre_gate_stop_output(upload_id, sha256, pre_result, timings_ms, versions)
         try:
             if doc is not None:
                 doc.close()
@@ -718,9 +737,7 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
     pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts, version_seq=getattr(ctx, "version_seq", 0))
     record("stage3_pre_gate", t0)
     if not pre_result["proceed"]:
-        out = _failed_output(sha256, pre_result["reason"], timings_ms)
-        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
-        out.signature = seal_fields(out.report_hash, "", versions)
+        out = _pre_gate_stop_output(upload_id, sha256, pre_result, timings_ms, versions)
         if doc is not None: doc.close()
         return out
     if doc is None:

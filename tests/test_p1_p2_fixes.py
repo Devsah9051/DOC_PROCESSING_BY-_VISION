@@ -1,0 +1,200 @@
+"""Regression tests for the P1/P2 architecture-review fixes."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.schemas import WordRecord
+
+
+# ---------------------------------------------------------------------------
+# P1-9: pre-gate ordering, lifecycle states, version_seq, cache key
+# ---------------------------------------------------------------------------
+class _Superseded:
+    def __init__(self):
+        self.seen_seq = None
+
+    def is_latest_version(self, sha256, version_seq):
+        self.seen_seq = version_seq
+        return False
+
+
+def test_pre_gate_medium_finding_does_not_skip_version_check(monkeypatch):
+    import stages.s3_govern as s3
+    from app.config import config
+    svc = _Superseded()
+    monkeypatch.setattr(s3, "get_version_service", lambda cfg: svc)
+    res = s3.govern_pre("u", "sha", config, [{"rule_id": "YARA_X", "severity": "Medium"}], version_seq=3)
+    assert res["proceed"] is False
+    assert res["state"] == "SUPERSEDED"
+    assert svc.seen_seq == 3
+
+
+@pytest.mark.parametrize("runner", ["sync", "async"])
+def test_superseded_is_lifecycle_state_not_failed(runner, clean_pdf, monkeypatch):
+    import app.pipeline as pl
+    import stages.s3_govern as s3
+    svc = _Superseded()
+    monkeypatch.setattr(s3, "get_version_service", lambda cfg: svc)
+    audits = []
+    monkeypatch.setattr(pl, "audit_insert", lambda uid, sha, tier, rules, payload=None: audits.append(tier))
+    if runner == "sync":
+        out = pl.run_phase1(clean_pdf, "r.pdf", "u-sup")
+    else:
+        out = asyncio.run(pl.run_phase1_async(clean_pdf, "r.pdf", "u-sup"))
+    assert out.verdict.status == "SUPERSEDED"
+    assert audits == ["SUPERSEDED"]
+    assert svc.seen_seq is not None
+
+
+def test_cache_written_and_read_with_same_parser_build_id(clean_pdf, monkeypatch):
+    import app.pipeline as pl
+    import stages.s5_normalise as s5
+    import stages.s3_govern as s3
+    from app.hash import parser_build_id
+    from app.config import config
+    writes, reads = [], []
+    monkeypatch.setattr(s5, "cache_insert", lambda sha, pv, rv, js, pbid="": writes.append(pbid))
+    monkeypatch.setattr(s3.db, "cache_get", lambda sha, pv, rv, pbid="": reads.append(pbid))
+    pl.run_phase1(clean_pdf, "r.pdf", "u-cache")
+    expected = parser_build_id(config)
+    assert expected and writes == [expected] and reads == [expected]
+
+
+def test_parser_build_id_changes_with_structure_flags(monkeypatch):
+    from app.hash import parser_build_id
+    from app.config import config
+    a = parser_build_id(config)
+    monkeypatch.setattr(config, "structure_content_tree_enabled", not config.structure_content_tree_enabled)
+    assert parser_build_id(config) != a
+
+
+# ---------------------------------------------------------------------------
+# P1-10: rule flags
+# ---------------------------------------------------------------------------
+from stages.s4_structure import extract_structure, WordIndex, Line, _is_heading_line  # noqa: E402
+
+AS_OF_2025 = 1735689600  # 2025-01-01
+
+
+def _words_from_text(text):
+    recs, wid, y = [], 0, 72.0
+    for line in text.splitlines():
+        x = 72.0
+        for w in line.split():
+            recs.append(WordRecord(word_id=f"w{wid}", page=1, bbox=[x, y, x + 6 * len(w), y + 10],
+                                   text=w, source="text_layer", visible=True))
+            x += 6 * len(w) + 5
+            wid += 1
+        y += 14.0
+    return recs
+
+
+def _run(text, **kw):
+    return extract_structure(text, _words_from_text(text), track="resume", **kw)
+
+
+def test_title_case_alone_is_not_heading():
+    from app.config import config
+    line = Line(text="Python Developer", size_max=10.0, bold_ratio=0.0)
+    assert _is_heading_line(line, 10.0, config) is False
+    big = Line(text="Python Developer", size_max=14.0, bold_ratio=0.0)
+    assert _is_heading_line(big, 10.0, config) is True
+
+
+def test_r10_uses_end_to_next_start():
+    # Jan-Dec 2020 then Jan 2021: start->start is 366 days, but the real gap is 1 month
+    res = _run("Contact\nExperience\nJan 2020 - Dec 2020\nJan 2021 - Present\n", uploaded_at=AS_OF_2025)
+    assert "R10_GAP_IN_EMPLOYMENT" not in res.rule_flags
+    res = _run("Contact\nExperience\nJan 2020 - Jun 2020\nJan 2022 - Present\n", uploaded_at=AS_OF_2025)
+    assert "R10_GAP_IN_EMPLOYMENT" in res.rule_flags
+
+
+def test_r10_overlapping_ranges_are_not_gaps():
+    res = _run("Experience\nJan 2015 - Dec 2022\nMar 2018 - Jun 2018\nJan 2023 - Present\n", uploaded_at=AS_OF_2025)
+    assert "R10_GAP_IN_EMPLOYMENT" not in res.rule_flags
+
+
+def test_r9_end_before_start_per_interval():
+    res = _run("Experience\nJun 2021 - Jan 2020\n", uploaded_at=AS_OF_2025)
+    assert "R9_END_BEFORE_START" in res.rule_flags
+    assert any(f.name == "date:end_before_start" for f in res.fields)
+    # Reverse-chronological resumes are normal: no R9
+    res = _run("Experience\nJan 2022 - Present\nJan 2019 - Dec 2021\n", uploaded_at=AS_OF_2025)
+    assert "R9_END_BEFORE_START" not in res.rule_flags
+
+
+def test_year_only_ranges_matched():
+    res = _run("Education\nMaster, Rennes 2021 – 2024\nLicence 2018-2021\n", uploaded_at=AS_OF_2025)
+    raws = {(d.start, d.end) for d in res.date_intervals}
+    assert ("2021-01-01", "2024-01-01") in raws
+    assert ("2018-01-01", "2021-01-01") in raws
+
+
+def test_r8_uses_as_of_not_today():
+    text = "Experience\nStarted 05/06/2024\n"
+    # as_of 2024-01-01 -> 2024-06-05 / 2024-05-06 is in the future
+    assert "R8_DATE_IN_FUTURE" in _run(text, uploaded_at=1704067200).rule_flags
+    # as_of 2025-01-01 -> not in the future
+    assert "R8_DATE_IN_FUTURE" not in _run(text, uploaded_at=AS_OF_2025).rule_flags
+    # no as_of -> not evaluated (deterministic)
+    assert "R8_DATE_IN_FUTURE" not in _run(text).rule_flags
+
+
+# ---------------------------------------------------------------------------
+# P1-11: honest ledger
+# ---------------------------------------------------------------------------
+def _ledger(res):
+    return next(e["payload"] for e in res.conservation_ledger if e["event"] == "conservation_line_char_level")
+
+
+def test_ledger_counts_dropped_furniture_as_unplaced(monkeypatch):
+    import app.config as c
+    monkeypatch.setattr(c.config, "structure_layout_enabled", True)
+    recs = []
+    for page in (1, 2):
+        recs.append(WordRecord(word_id=f"f{page}", page=page, bbox=[72, 30, 180, 40], text="CONFIDENTIAL",
+                               source="text_layer", visible=True, size=10.0))
+        recs.append(WordRecord(word_id=f"h{page}", page=page, bbox=[72, 100, 160, 114], text="Experience" if page == 1 else "Skills",
+                               source="text_layer", visible=True, size=10.0))
+        recs.append(WordRecord(word_id=f"b{page}", page=page, bbox=[72, 130, 160, 140], text="Python" if page == 1 else "Docker",
+                               source="text_layer", visible=True, size=10.0))
+    res = extract_structure("CONFIDENTIAL\nExperience\nPython\nCONFIDENTIAL\nSkills\nPython\n", recs)
+    led = _ledger(res)
+    assert led["unplaced_chars"] == 2 * len("CONFIDENTIAL")
+    assert led["placed_chars"] + led["unplaced_chars"] == led["total_chars"]
+    assert len(led["unplaced_line_indices"]) == 2
+
+
+def test_ledger_all_placed_when_nothing_dropped(monkeypatch):
+    import app.config as c
+    monkeypatch.setattr(c.config, "structure_layout_enabled", True)
+    res = _run("Jane Doe\nExperience\nPython dev\n")
+    led = _ledger(res)
+    assert led["unplaced_chars"] == 0 and led["placed_chars"] == led["total_chars"] > 0
+
+
+# ---------------------------------------------------------------------------
+# P1-12: exact word links only
+# ---------------------------------------------------------------------------
+def test_word_index_exact_only():
+    recs = [
+        WordRecord(word_id="a", page=1, bbox=[0, 0, 10, 10], text="Javascript", source="t", visible=True),
+        WordRecord(word_id="b", page=1, bbox=[20, 0, 30, 10], text="Jan", source="t", visible=True),
+        WordRecord(word_id="c", page=1, bbox=[40, 0, 60, 10], text="2020,", source="t", visible=True),
+    ]
+    idx = WordIndex(recs)
+    assert idx.lookup("java") == (None, [])           # no substring fallback
+    assert idx.lookup("javascript")[0] == "a"         # case-insensitive exact
+    wid, bbox = idx.find("Jan 2020")                  # multi-word: every part exact
+    assert wid == "b" and bbox == [20, 0, 60, 10]
+    assert idx.find("Jan 2021") == (None, [])
+
+
+def test_french_and_year_dates_parse():
+    from stages.s4_structure import _parse_date_raw
+    assert str(_parse_date_raw("Mai 2020")) == "2020-05-01"
+    assert str(_parse_date_raw("Janvier 2021")) == "2021-01-01"
+    assert str(_parse_date_raw("Sept. 2019")) == "2019-09-01"
+    assert str(_parse_date_raw("2021")) == "2021-01-01"
