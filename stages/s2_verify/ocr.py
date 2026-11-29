@@ -53,6 +53,29 @@ def _needs_onednn_off() -> bool:
         return False
 
 
+def ocr_environment() -> dict:
+    """PaddleOCR / Paddle pair (ADR-039 P1-5), reported in /health.
+
+    Supported pairs: paddleocr 2.x + paddlepaddle 2.x, or paddleocr 3.x +
+    paddlepaddle 3.x. Any other pair runs with the ADR-038 oneDNN-off
+    workaround (slow CPU inference)."""
+    info = {"paddleocr": None, "paddle": None, "supported_pair": False, "onednn_workaround": False}
+    try:
+        import paddleocr
+        info["paddleocr"] = getattr(paddleocr, "__version__", None)
+    except Exception:
+        pass
+    try:
+        import paddle
+        info["paddle"] = getattr(paddle, "__version__", None)
+    except Exception:
+        pass
+    if info["paddleocr"] and info["paddle"]:
+        info["supported_pair"] = _major(info["paddleocr"]) == _major(info["paddle"])
+        info["onednn_workaround"] = _needs_onednn_off()
+    return info
+
+
 def new_paddle_ocr():
     """Construct PaddleOCR across 2.x / 3.x (3.x rejects show_log)."""
     from paddleocr import PaddleOCR

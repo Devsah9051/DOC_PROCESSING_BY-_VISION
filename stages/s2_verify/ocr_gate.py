@@ -13,7 +13,14 @@ IMAGE_HEAVY_RATIO = 0.5
 
 
 def _audit_sample(sha256: str, page_count: int) -> Set[int]:
-    """3.7(d) deterministic audit sample from sha256."""
+    """3.7(d) deterministic audit sample from sha256.
+
+    ocr_audit_min_one_page=True (default, previous behaviour): page-level
+    sampling with at least one audited page per document.
+    ocr_audit_min_one_page=False (ADR-039 P1-7): the DOCUMENT is sampled by
+    sha256 against audit_rate (so ~audit_rate of documents get one audited
+    page). Pages that need OCR for other reasons are unaffected.
+    """
     import hashlib
 
     sample: Set[int] = set()
@@ -21,6 +28,11 @@ def _audit_sample(sha256: str, page_count: int) -> Set[int]:
         return sample
     digest = hashlib.sha256(sha256.encode("utf-8")).hexdigest()
     rate = config.audit_rate
+    if not getattr(config, "ocr_audit_min_one_page", True):
+        h = int(hashlib.sha256(f"{digest}:doc".encode("utf-8")).hexdigest(), 16)
+        if (h % 1_000_000) < int(round(rate * 1_000_000)):
+            sample.add((h // 1_000_000) % page_count)
+        return sample
     n = max(1, int(round(page_count * rate)))
     for i in range(page_count):
         h = hashlib.sha256(f"{digest}:{i}".encode("utf-8")).hexdigest()
@@ -29,6 +41,19 @@ def _audit_sample(sha256: str, page_count: int) -> Set[int]:
     while len(sample) < n and len(sample) < page_count:
         sample.add(len(sample) % page_count)
     return sample
+
+
+def ocr_page_boxes(ocr_service, orig, regions, pno: int) -> Tuple[List[OcrBox], bool]:
+    """ONE OCR call path for sync and async (ADR-039 P1-8): OCRService
+    batch_ocr_page with its timeout + circuit breaker. Returns (boxes, failed)."""
+    if not regions:
+        return [], False
+    if not ocr_service._check_circuit():
+        return [], True  # circuit open: OCR not available for this page
+    try:
+        return ocr_service.batch_ocr_page(orig, regions, pno), False
+    except OcrUnavailable:
+        return [], True
 
 
 def _determine_regions(
@@ -124,20 +149,12 @@ def run_ocr_gate(
             if scope is not None:
                 regions_out[pno] = scope
 
-        page_had_ocr = False
-        circuit_open = not ocr_service._check_circuit()
-        if regions and not circuit_open:
-            try:
-                page_boxes = ocr_service.batch_ocr_page(orig, regions, pno)
-                for ob in page_boxes:
-                    ocr_boxes.append(ob)
-                    all_injection_texts.append(ob.text)
-                    page_had_ocr = True
-            except OcrUnavailable:
-                ocr_failed_pages.add(pno)
-        elif regions and circuit_open:
-            # Circuit open: OCR not available for this page
+        page_boxes, failed = ocr_page_boxes(ocr_service, orig, regions, pno)
+        if failed:
             ocr_failed_pages.add(pno)
-        page_ocr_used[pno] = page_had_ocr
+        for ob in page_boxes:
+            ocr_boxes.append(ob)
+            all_injection_texts.append(ob.text)
+        page_ocr_used[pno] = len(page_boxes) > 0
 
     return ocr_boxes, page_ocr_used, ocr_failed_pages

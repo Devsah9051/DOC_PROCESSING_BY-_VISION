@@ -79,7 +79,8 @@ class Config:
     circuit_failure_threshold: int = 3
     circuit_open_seconds: int = 60
     # OCR service (ADR-027)
-    ocr_timeout: int = 30
+    ocr_timeout: float = 30
+    ocr_audit_min_one_page: bool = True  # ADR-039 P1-7 (default = previous behaviour)
     ocr_circuit_failure_threshold: int = 3
     ocr_circuit_open_seconds: int = 30
     ocr_batch_enabled: bool = True
@@ -155,7 +156,8 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
             near_dup_service_timeout=int(data.get("near_dup_service_timeout", 5)),
             circuit_failure_threshold=int(data.get("circuit_failure_threshold", 3)),
             circuit_open_seconds=int(data.get("circuit_open_seconds", 60)),
-            ocr_timeout=int(data.get("ocr_timeout", 30)),
+            ocr_timeout=float(data.get("ocr_timeout", 30)),
+            ocr_audit_min_one_page=bool(data.get("ocr_audit_min_one_page", True)),
             ocr_circuit_failure_threshold=int(data.get("ocr_circuit_failure_threshold", 3)),
             ocr_circuit_open_seconds=int(data.get("ocr_circuit_open_seconds", 30)),
             ocr_batch_enabled=bool(data.get("ocr_batch_enabled", True)),

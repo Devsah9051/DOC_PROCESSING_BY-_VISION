@@ -119,6 +119,7 @@ circuit_open_seconds: 60
 
 # OCR service (ADR-027)
 ocr_timeout: 30
+ocr_audit_min_one_page: true  # ADR-039 P1-7: false = sample ~audit_rate of DOCUMENTS
 ocr_circuit_failure_threshold: 3
 ocr_circuit_open_seconds: 30
 ocr_batch_enabled: true

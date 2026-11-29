@@ -7,7 +7,7 @@ import numpy as np
 
 from app.config import config
 from app.circuit_breaker import CircuitBreaker, get_ocr_breaker
-from stages.s2_verify.ocr import OcrBox, _scale, OcrUnavailable, parse_ocr_output, new_paddle_ocr, invoke_ocr
+from stages.s2_verify.ocr import OcrBox, _scale, OcrUnavailable, parse_ocr_output, new_paddle_ocr, invoke_ocr, ocr_environment
 
 
 class OCRService:
@@ -21,6 +21,22 @@ class OCRService:
     _ready = False
     _total_calls = 0
     _total_failures = 0
+    _total_timeouts = 0
+    # ADR-039 P1-6: ONE long-lived single-worker executor owned by the service.
+    # A timed-out inference keeps running on it in the background (its result
+    # is dropped); the caller returns immediately.
+    _executor = None
+    _executor_lock = threading.Lock()
+
+    @classmethod
+    def _get_executor(cls):
+        if cls._executor is None:
+            with cls._executor_lock:
+                if cls._executor is None:
+                    import concurrent.futures
+                    cls._executor = concurrent.futures.ThreadPoolExecutor(
+                        max_workers=1, thread_name_prefix="egca-ocr")
+        return cls._executor
 
     def __new__(cls):
         if cls._instance is None:
@@ -65,20 +81,21 @@ class OCRService:
         OCRService._total_calls += 1
         scale = _scale()
 
-        # Per-file time budget (configurable, default 30s)
+        # Model load is NOT part of the OCR time budget (warm_up() at startup;
+        # a lazy first load happens here, outside the timeout).
         import concurrent.futures
-        import threading
-
-        def _run_ocr():
-            model = self._get_model()
-            return invoke_ocr(model, image_rgb)
-
         try:
-            # Run OCR with timeout
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(_run_ocr)
-                res = future.result(timeout=config.ocr_timeout)
+            model = self._get_model()
+        except Exception as e:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR model load failed: {e}")
+
+        future = self._get_executor().submit(invoke_ocr, model, image_rgb)
+        try:
+            res = future.result(timeout=config.ocr_timeout)
         except concurrent.futures.TimeoutError:
+            future.cancel()  # no-op if already running; its result is dropped
+            OCRService._total_timeouts += 1
             self._record_failure()
             raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
         except OcrUnavailable:
@@ -112,6 +129,8 @@ class OCRService:
             "circuit_failures": OCRService._circuit.status()["failures"],
             "total_calls": OCRService._total_calls,
             "total_failures": OCRService._total_failures,
+            "total_timeouts": OCRService._total_timeouts,
+            "environment": ocr_environment(),
         }
 
 

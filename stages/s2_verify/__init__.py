@@ -407,13 +407,14 @@ def _cpu_page_work(pno, words, orig, erased, cfg):
 
 
 def _ocr_page_work(orig, regions, pno, all_injection_texts):
-    """OCR work for a single page."""
-    from stages.s2_verify.ocr import ocr_region
-    boxes = []
-    for bbox_pts, _label in regions:
-        for ob in ocr_region(orig, bbox_pts, pno):
-            boxes.append(ob)
-            all_injection_texts.append(ob.text)
+    """OCR work for a single page - same OCRService path as the sync gate
+    (timeout + circuit breaker). Raises OcrUnavailable when OCR failed."""
+    from stages.s2_verify.ocr_gate import ocr_page_boxes
+    from stages.s2_verify.ocr_service import get_ocr_service
+    boxes, failed = ocr_page_boxes(get_ocr_service(), orig, regions, pno)
+    if failed:
+        raise OcrUnavailable(f"page {pno} OCR unavailable")
+    all_injection_texts.extend(ob.text for ob in boxes)
     return boxes
 
 
@@ -422,7 +423,7 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
     import asyncio
     from stages.s2_verify.ocr import OcrUnavailable
     sem = asyncio.Semaphore(cfg.max_concurrent_pages)
-    loop = asyncio.get_event_loop()
+    loop = asyncio.get_running_loop()
     page_reports: List[PageReport] = []
     flags: List[tuple] = []
     text_words: List[dict] = []
@@ -441,34 +442,40 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
 
     audit_sample = _audit_sample(sha256, len(doc))
 
-    async def _ocr_page(pno):
-        async with sem:
-            page = doc[pno]
-            words = [w for w in text_words if w["page"] == pno]
-            erased, needs_ocr = page_images[pno][1], page_images[pno][2]
-            from stages.s2_verify.ocr_gate import _determine_regions
-            regions = _determine_regions(page, words, full_images[pno], erased, needs_ocr, audit_sample, cfg)
-            scope = region_scope(regions)
-            if scope is not None:
-                ocr_regions[pno] = scope
-            if not regions:
-                return pno, [], False
-            try:
-                if thread_pool is not None:
-                    boxes = await loop.run_in_executor(thread_pool, _ocr_page_work, full_images[pno], regions, pno, all_injection_texts)
-                else:
-                    boxes = _ocr_page_work(full_images[pno], regions, pno, all_injection_texts)
-            except OcrUnavailable:
-                return pno, [], True
-            return pno, boxes, False
+    from stages.s2_verify.ocr_gate import _determine_regions, ocr_page_boxes
+    from stages.s2_verify.ocr_service import get_ocr_service
+    ocr_service = get_ocr_service()
 
+    # Regions are decided on the loop thread (pymupdf is not thread-safe);
+    # only the OCRService call (same as sync: timeout + circuit) runs in the pool.
     ocr_regions: dict = {}
+    page_regions: dict = {}
+    for pno in range(len(doc)):
+        page = doc[pno]
+        words = [w for w in text_words if w["page"] == pno]
+        erased, needs_ocr = page_images[pno][1], page_images[pno][2]
+        regions = _determine_regions(page, words, full_images[pno], erased, needs_ocr, audit_sample, cfg)
+        scope = region_scope(regions)
+        if scope is not None:
+            ocr_regions[pno] = scope
+        page_regions[pno] = regions
+
+    async def _ocr_page(pno):
+        regions = page_regions[pno]
+        if not regions:
+            return pno, [], False
+        async with sem:
+            boxes, failed = await loop.run_in_executor(
+                thread_pool, ocr_page_boxes, ocr_service, full_images[pno], regions, pno)
+            return pno, boxes, failed
+
     ocr_results = await asyncio.gather(*[_ocr_page(pno) for pno in range(len(doc))])
     ocr_boxes: List = []
     page_ocr_used: dict = {}
     ocr_failed_pages_from_ocr_gate: set = set()
     ocr_needed_pages: set = set()
-    for pno, boxes, failed in ocr_results:
+    for pno, boxes, failed in sorted(ocr_results, key=lambda r: r[0]):
+        all_injection_texts.extend(ob.text for ob in boxes)
         ocr_boxes.extend(boxes)
         page_ocr_used[pno] = len(boxes) > 0
         if page_ocr_used[pno]:
