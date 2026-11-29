@@ -120,12 +120,12 @@
 | 115 | `ARCHITECTURE_DECISIONS.md` | Added ADR-028 through ADR-031 | DONE |
 | 116 | `stages/s3_govern.py` | Capped scoring — per-rule caps in RULES registry prevent false QUARANTINE from formatting rules | DONE |
 | 117 | `app/pipeline.py` | Non-PDF parity — DOCX/text route to REVIEW (not hardcoded CLEAN); fail-fast DB — programming errors → FAILED never QUARANTINE | DONE |
-| 118 | `ARCHITECTURE_DECISIONS.md` | Added ADR-032 (capped scoring), ADR-033 (non-PDF parity), ADR-034 (fail-fast DB); updated test count to 210 | DONE |
+| 118 | `ARCHITECTURE_DECISIONS.md` | Added ADR-032 (capped scoring), ADR-033 (non-PDF parity), ADR-034 (fail-fast DB); updated test count to 253 | DONE |
 | 119 | `stages/s4_structure.py` | §8.9 content tree — `ContentTree` dataclass, `_build_content_tree()`, `StructureResult.content_tree`, `Phase1Output.structure_content_tree`; gated behind `structure_content_tree_enabled=false` | DONE |
 | 120 | `app/schemas.py` | Added `structure_content_tree: Optional[Dict]` to `Phase1Output` | DONE |
 | 121 | `app/config.py` + `config/config.yaml` | Added `structure_content_tree_enabled` (default false) config key | DONE |
 | 122 | `stages/s5_normalise.py` | Passes `content_tree` from `StructureResult` to `Phase1Output.structure_content_tree` when flag enabled | DONE |
-| 123 | `ARCHITECTURE_DECISIONS.md` | Added ADR-035 (§8.9 content tree); test count 210; fixed scan_enabled/structure_layout_enabled/verifier_enabled defaults to match config.yaml | DONE |
+| 123 | `ARCHITECTURE_DECISIONS.md` | Added ADR-035 (§8.9 content tree); test count 253; fixed scan_enabled/structure_layout_enabled/verifier_enabled defaults to match config.yaml | DONE |
 | 124 | `stages/s3_govern.py` | P0-1: consume Verdict.findings severities; never downgrade S2 QUARANTINE | DONE |
 | 125 | `app/pipeline.py` | P0-2/3/5/7/8: clean words only downstream, OcrBox→word records, per-line DOCX/TXT geometry, verifier wiring, async audit parity | DONE |
 | 126 | `stages/s4_structure.py` | P0-4/4b: header section, newline sections, typography headings, measured pitch, French aliases, content tree entries | DONE |
