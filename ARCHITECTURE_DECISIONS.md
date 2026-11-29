@@ -157,7 +157,7 @@ Stage 2 trusts Stage 1's scan results. Clean files (`cdr_applied=False`) go thro
 | Stage 4.2 Latest-version check | `stages/s3_govern.py` | STUB — wire to external service |
 | Stage 4.3 Job-open check | `stages/s3_govern.py` | STUB — wire to external service |
 | Non-PDF Stage 2 support | `stages/s2_verify/__init__.py` | DONE — DOCX/text pass Stage 1 and reach Stages 3-5 via sanitized text |
-| Malware scanner daemon deployment | `app/scanner.py` | scan_enabled defaults to false; set to true in production |
+| Malware scanner daemon deployment | `app/scanner.py` | scan_enabled defaults to true; set to false to disable |
 | YARA external_link rule for PDFs | `app/scanner.py` | Limited — compressed PDF streams hide URLs from string matching; external_link is Medium severity (stripped by CDR, not blocked) |
 | Encrypted PDF detection | `app/scanner.py` | pikepdf PasswordError detection; non-PDF encrypted files not detected |
 | Independent verifier (Level 1-3) | `app/verifier.py` | IMPLEMENTED — L1 integrity (recompute hash + verify seal), L2 reproduce (re-run Stages 4-5), L3 re-read (re-run Stage 2). Gated behind `verifier_enabled=false`. |
@@ -300,9 +300,9 @@ If Stage 4 structure causes issues:
 **Status:** Implemented  
 **Scope:** `stages/s1_intake.py`, `app/config.py`, `config/config.yaml`
 
-- When `scan_enabled=False` (default): `scan_file()` is skipped entirely; sanitized artifact is a passthrough of original bytes with `cdr_applied=False`, `infected=False`, no findings
+- When `scan_enabled=False`: `scan_file()` is skipped entirely; sanitized artifact is a passthrough of original bytes with `cdr_applied=False`, `infected=False`, no findings
 - When `scan_enabled=True`: full yara+CDR scan runs
-- Config key `scan_enabled` default remains `false`, preserving existing behavior
+- Config key `scan_enabled` default remains `true`, preserving synchronous scan behavior
 
 ---
 
@@ -319,9 +319,9 @@ If Stage 4 structure causes issues:
 | Heading score | 2+ signals required: alias match (strong), size_max ≥ 1.2× body_median, bold_ratio ≥ 0.6, caps/Title-case, short line ≤60 chars, gap_before > gap_ratio × line_pitch |
 | Section segmentation | New section starts at each HEADING or wide gap (> gap_ratio × line_pitch) |
 | Line classification | HEADING | BODY | LIST_ITEM | PAGE_FURNITURE (same text at same position on ≥2 pages) |
-| Conditional | Gated behind `structure_layout_enabled` (default false); when off, falls back to legacy alias-only detection |
+| Conditional | Gated behind `structure_layout_enabled` (default true); when off, falls back to legacy alias-only detection |
 
-**Config keys:** `structure_layout_enabled` (false), `heading_size_ratio` (1.2), `gap_ratio` (1.5)
+**Config keys:** `structure_layout_enabled` (true), `heading_size_ratio` (1.2), `gap_ratio` (1.5)
 
 **Output:** `SanitizedArtifact.lines` populated with line-level data; `record_root` hash includes line data rounded to 1 decimal/2 decimals for determinism
 
@@ -413,7 +413,7 @@ All new fields included in `record_payload` → `record_root` → `report_hash` 
 ### Config
 - `normalise_jd_enabled` (default false) — JD track value normalisation
 - `negative_pairs` — list of [a, b] pairs that block each other
-- `verifier_enabled` (default false) — independent verifier gate
+- `verifier_enabled` (default true) — independent verifier gate
 
 All new fields included in `compute_report_hash` so the seal attests to them.
 
@@ -431,7 +431,7 @@ All new fields included in `compute_report_hash` so the seal attests to them.
 | L2 Reproduce | Re-run Stages 4-5 on stored data, compare report_hash | `verifier_enabled` |
 | L3 Re-read | Re-run Stage 2 verify on original bytes, compare clean_artifact_sha256 | `verifier_enabled` |
 
-All levels behind `verifier_enabled=false` (default). New file only; no existing code modified.
+All levels behind `verifier_enabled=true` (default). New file only; no existing code modified.
 
 **Last Updated:** 2026-11-28  
 **Total Tests:** 210 (208 passed, 2 pre-existing pipeline environment failures without PostgreSQL/OCR)
@@ -625,5 +625,26 @@ Programming errors (missing DB pool, None dereference, schema validation failure
 
 ### Solution
 Every stage in `run_phase1()`/`run_phase1_async()` is wrapped in try/except. Programming errors produce status `FAILED` (not QUARANTINE), preserving the hash chain and sealing. Only genuine content findings (strong injection, suspicion score above threshold) produce QUARANTINE.
+
+---
+
+## Decision ADR-035: Stage 4 §8.9 Content Tree Extraction
+
+**Status:** Implemented (backend); Frontend view PENDING
+**Scope:** `stages/s4_structure.py`, `app/schemas.py`, `app/config.py`, `config/config.yaml`, `stages/s5_normalise.py`, `app/pipeline.py`
+
+### Motivation
+Section 8.9 requires a structured content tree that captures hierarchical document relationships beyond flat sections/fields. The content tree should be optional (behind a flag) since it's a richer representation that increases processing overhead.
+
+### Solution
+Added `ContentTree` dataclass with `sections`, `fields`, `date_intervals`, `labels`, `manipulation_flags`, `conservation_ledger`, `record_root`, `pii_ref`, `track`, `content_tree` fields. `StructureResult` gained `content_tree: Optional[Dict]`. `Phase1Output` gained `structure_content_tree: Optional[Dict]`. `_build_content_tree()` in `s4_structure.py` constructs the tree when `config.structure_content_tree_enabled=True`; `s5_normalise.py` passes it through to `Phase1Output.structure_content_tree`.
+
+### Config
+- `structure_content_tree_enabled` (default false) — §8.9 content tree extraction
+- Backend implementation complete; frontend ContentTree view PENDING
+
+### Output
+- `StructureResult.content_tree` — populated dict when flag enabled
+- `Phase1Output.structure_content_tree` — included in output, sealed in `report_hash`
 
 

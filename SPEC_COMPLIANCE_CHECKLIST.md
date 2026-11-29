@@ -34,9 +34,9 @@
 - [ ] No second audit log
 
 ### 4.5 Independent Verifier
-- [ ] Level 1 Integrity
-- [ ] Level 2 Reproduce
-- [ ] Level 3 Re-read
+- [x] Level 1 Integrity — behind `verifier_enabled=true` — `app/verifier.py`
+- [x] Level 2 Reproduce — behind `verifier_enabled=true` — `app/verifier.py`
+- [x] Level 3 Re-read — behind `verifier_enabled=true` — `app/verifier.py`
 
 ### 4.6 Tamper Test
 - [ ] Not implemented
@@ -301,7 +301,7 @@
 | 5 Stage 1 | ~95% | All spec Section 5 requirements implemented; only encrypted non-PDF and YARA external_link for compressed PDFs remain |
 | 6 Stage 2 | ~60% | Text extraction, render, ghost diff, contrast, OCR, verdicts, block_hash, clean_artifact_sha256, DOCX/text route |
 | 7 Stage 3 | ~60% | Pre-gate/post-gate, suspicion rating with caps, universal scan, thresholds from config, external services wired |
-| 8 Stage 4 | ~95% | Structure builder, field extractor, conservation ledger (line/char-level), labels, M1-M5, R1-R11/F1-F6/J1-J3 rules, date intervals, record_root, pii_ref, line-level structure, heading detection, section segmentation, line classification, §8.7 proposer behind flag |
+| 8 Stage 4 | ~95% | Structure builder, field extractor, conservation ledger (line/char-level), labels, M1-M5, R1-R11/F1-F6/J1-J3 rules, date intervals, record_root, pii_ref, line-level structure, heading detection, section segmentation, line classification, §8.7 proposer behind flag, §8.9 content tree implemented backend-side (frontend ContentTree view PENDING) |
 | 9 Stage 5 | ~80% | Taxonomy + normalise + build_output; provenance (STATED/NORMALIZED/INFERRED), status (PRESENT/UNMAPPED), skill relations, value normaliser, invariants/unmapped_rate, fuzzy_threshold from config, taxonomy_version, all structure data sealed in report_hash |
 | 10 Contracts | 0% | Not implemented |
 | 11 Failures | ~60% | FAILED not QUARANTINE for bugs; fail-fast DB pattern in all stage try/except |

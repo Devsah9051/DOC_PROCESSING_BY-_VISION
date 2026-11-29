@@ -121,6 +121,11 @@
 | 116 | `stages/s3_govern.py` | Capped scoring — per-rule caps in RULES registry prevent false QUARANTINE from formatting rules | DONE |
 | 117 | `app/pipeline.py` | Non-PDF parity — DOCX/text route to REVIEW (not hardcoded CLEAN); fail-fast DB — programming errors → FAILED never QUARANTINE | DONE |
 | 118 | `ARCHITECTURE_DECISIONS.md` | Added ADR-032 (capped scoring), ADR-033 (non-PDF parity), ADR-034 (fail-fast DB); updated test count to 210 | DONE |
+| 119 | `stages/s4_structure.py` | §8.9 content tree — `ContentTree` dataclass, `_build_content_tree()`, `StructureResult.content_tree`, `Phase1Output.structure_content_tree`; gated behind `structure_content_tree_enabled=false` | DONE |
+| 120 | `app/schemas.py` | Added `structure_content_tree: Optional[Dict]` to `Phase1Output` | DONE |
+| 121 | `app/config.py` + `config/config.yaml` | Added `structure_content_tree_enabled` (default false) config key | DONE |
+| 122 | `stages/s5_normalise.py` | Passes `content_tree` from `StructureResult` to `Phase1Output.structure_content_tree` when flag enabled | DONE |
+| 123 | `ARCHITECTURE_DECISIONS.md` | Added ADR-035 (§8.9 content tree); test count 210; fixed scan_enabled/structure_layout_enabled/verifier_enabled defaults to match config.yaml | DONE |
 
 ## Test Status
 | Metric | Value |
@@ -149,7 +154,7 @@
 | Stage 4.2 Latest-version check | `stages/s3_govern.py` | RESOLVED (ADR-029) | Wired to `VersionCheckService` HTTP adapter with circuit breaker |
 | Stage 4.3 Job-open check | `stages/s3_govern.py` | RESOLVED (ADR-029) | Wired to `JobOpenCheckService` HTTP adapter with circuit breaker |
 | Non-PDF Stage 2 support | `stages/s2_verify/__init__.py` | DONE | DOCX/text pass Stage 1 and reach Stages 3-5 via sanitized text (REVIEW tier) |
-| Malware scanner | `app/scanner.py` | DONE | Synchronous yara+cdr pipeline in Stage 1; scan_enabled defaults to false |
+| Malware scanner | `app/scanner.py` | DONE | Synchronous yara+cdr pipeline in Stage 1; scan_enabled defaults to true |
 | Independent verifier (3 levels) | `app/verifier.py` | IMPLEMENTED | Section 4.5 — L1/L2/L3 behind verifier_enabled flag |
 | Data contracts (Section 10) | Not implemented | STUB | Section 10 — not started |
 

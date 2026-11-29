@@ -24,7 +24,7 @@ Validates uploaded files before any processing.
 ## Entry Point
 `intake(file_bytes, filename, upload_id, cfg, job=None)` → `IntakeContext` (includes `sanitized_artifact` and `scan_findings`)
 
-- `scan_enabled` gating (default `false`): when `false`, no YARA/CDR scan runs; original bytes pass through as `SanitizedArtifact` with `raw_sha256` set for audit provenance
+- `scan_enabled` gating (default `true`): when `false`, no YARA/CDR scan runs; original bytes pass through as `SanitizedArtifact` with `raw_sha256` set for audit provenance
 - When `scan_enabled=True`, synchronous 4-stage scan (magic-byte → zip-bomb → yara → CDR) runs before version registration
 - `/OpenAction` informational only: YARA maps `/OpenAction` to Informational severity; stripped by CDR for Medium findings, never blocks on its own
 - Encrypted DOCX/ZIP entries (flag_bits & 0x1) → outcome `BLOCKED`, reason `encrypted`

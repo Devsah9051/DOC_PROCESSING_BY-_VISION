@@ -56,7 +56,7 @@ python scripts/benchmark.py
 | max_pixels | 50000000 | Max render pixels per page |
 | max_compression_ratio | 100 | ZIP bomb compression ratio threshold |
 | max_zip_entries | 10000 | Max ZIP entries per DOCX |
-| scan_enabled | false | Enable malware scanning |
+| scan_enabled | true | Enable malware scanning |
 | scan_engine | yara+cdr | Scanner engine (yara+cdr) |
 | cdr_dpi | 200 | CDR render DPI for PDF |
 | cdr_reconstruct_pdf | true | Apply CDR to PDF files |
@@ -73,8 +73,9 @@ python scripts/benchmark.py
 | ocr_circuit_failure_threshold | 3 | OCR circuit breaker failure threshold |
 | ocr_circuit_open_seconds | 30 | OCR circuit breaker open duration |
 | ocr_batch_enabled | true | Enable batch OCR mode |
-| structure_layout_enabled | false | Enable line-based structure detection (ADR-020) |
+| structure_layout_enabled | true | Enable line-based structure detection (ADR-020) |
 | structure_proposer_enabled | false | Enable §8.7 proposer agreement gate |
+| structure_content_tree_enabled | false | Enable §8.9 content tree extraction (backend implemented; frontend ContentTree view PENDING) |
 | normalise_jd_enabled | false | Enable JD track value normalisation |
 | negative_pairs | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
 | verifier_enabled | true | Enable independent verifier L1-L3 (ADR-025) |
@@ -134,6 +135,7 @@ See test output from step 7. Performance varies with hardware and PDF content. F
 ## Limitations
 - Stage 4.2 latest-version check and Stage 4.3 job-open check — **RESOLVED** (ADR-029): `VersionCheckService` and `JobOpenCheckService` wired with HTTP adapters + circuit breaker in `stages/s3_govern_services.py`
 - Non-PDF (DOCX/TXT) → REVIEW parity: non-PDF files skip Stage 2 verify and route to Stages 3-5 via sanitized text (REVIEW tier, synthetic provenance)
+- Content tree (§8.9): backend extraction implemented behind `structure_content_tree_enabled=false`; frontend ContentTree view PENDING
 - /OpenAction informational only (not blocked): YARA `/OpenAction` maps to Informational severity; stripped by CDR for Medium findings, never quarantines on its own
 - Capped scoring: M2-M5 manipulation flags can lift CLEAN→REVIEW but never QUARANTINE alone (no false QUARANTINE from formatting)
 - Async job path: `/upload` creates a background job with SSE events (`/jobs/{id}/events`); `/phase1` runs inline
@@ -184,11 +186,12 @@ npm run build      # production build (dist/)
 ### Config additions
 | Setting | Default | Description |
 |---------|---------|-------------|
-| `structure_layout_enabled` | false | Enable line-based structure detection (ADR-020) |
+| `structure_layout_enabled` | true | Enable line-based structure detection (ADR-020) |
 | `structure_proposer_enabled` | false | Enable §8.7 proposer agreement gate |
+| `structure_content_tree_enabled` | false | Enable §8.9 content tree extraction (backend implemented; frontend ContentTree view PENDING) |
 | `normalise_jd_enabled` | false | Enable JD track value normalisation |
 | `negative_pairs` | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
-| `verifier_enabled` | false | Enable independent verifier L1-L3 (ADR-025) |
+| `verifier_enabled` | true | Enable independent verifier L1-L3 (ADR-025) |
 
 ## Test Count
 **210 tests** (208 passed, 2 pre-existing pipeline environment failures without full DB/OCR setup).

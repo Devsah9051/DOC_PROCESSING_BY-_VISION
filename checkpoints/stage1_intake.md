@@ -181,7 +181,7 @@ class SanitizedArtifact:
 | CDR PDF output size | MEDIUM | 200 DPI rendering may increase file size for image-heavy docs when CDR applied; text layer destroyed for sanitized PDFs | Monitor output sizes; only applied when YARA finds threats (most clean files skip CDR) |
 | Non-PDF Stage 2 support | MEDIUM | DOCX/text files pass Stage 1 but Stage 2 verify requires pymupdf doc | Pipeline returns FAILED for non-PDF; Stage 2 support pending |
 | Cache hit validation | MEDIUM | Cached output returned without re-validating schema | Consider validating cached output schema on cache hit |
-| scan_enabled defaults to false | LOW | Malware scanning disabled by default | Set scan_enabled=true in production |
+| scan_enabled defaults to true | LOW | Malware scanning enabled by default | Set scan_enabled=false to disable scanning |
 | YARA external_link rule limited for PDFs | LOW | YARA scans raw bytes; compressed PDF streams hide URLs from string matching | Consider decompressing PDF streams before YARA scan, or accept limitation |
 | Encrypted non-PDF files | LOW | pikepdf only detects PDF encryption; encrypted ZIP/DOCX not detected at intake | Consider format-specific encryption detection |
 

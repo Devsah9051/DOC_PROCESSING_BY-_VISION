@@ -14,6 +14,7 @@ Document structure detection from clean text — section detection, field extrac
 - Maintain conservation ledger (append-only audit entries)
 - Produce sealed output: record_root + pii_ref
 - Support job_description track with J1-J3 rules
+- Content tree extraction (§8.9) behind `structure_content_tree_enabled=false` (backend implemented; frontend ContentTree view PENDING)
 
 ## Entry Point
 `extract_structure(clean_text, word_records, track, uploaded_at)` → `StructureResult`

@@ -60,6 +60,7 @@
 | `normalise_jd_enabled` | false | JD track value normalisation |
 | `negative_pairs` | [java,javascript],[c,csharp] | Negative pair blocklist |
 | `verifier_enabled` | false | Independent verifier gate |
+| `structure_content_tree_enabled` | false | §8.9 content tree extraction (backend implemented; frontend ContentTree view PENDING) |
 
 ### `config/taxonomy.yaml`
 10 skills with aliases and related terms: python, java, javascript, typescript, sql, aws, docker, kubernetes, machine_learning, project_management
@@ -101,6 +102,7 @@
 | 9.4 | Invariants | Complete | — |
 | 9.5 | Output: normalised record, relations, provenance | Complete | — |
 | 9.7 | Taxonomy source: ESCO/O*NET bases | Partial (10 skills) | Expand taxonomy |
+| 8.9 | Content tree extraction | Complete backend-side (`structure_content_tree_enabled`); `StructureResult.content_tree` + `Phase1Output.structure_content_tree` wired | Frontend ContentTree view PENDING |
 
 ---
 
