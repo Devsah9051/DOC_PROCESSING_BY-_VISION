@@ -81,6 +81,23 @@ def new_paddle_ocr():
     from paddleocr import PaddleOCR
 
     def _build():
+        if _paddleocr_major() >= 3:
+            # 3.x (ADR-039 P1-5): lean det+rec pipeline - no document
+            # orientation / unwarping / textline-orientation models.
+            # Mobile PP-OCRv5 det + en rec, batched recognition: ~8 s/page on
+            # CPU vs ~180 s with the default server models (ADR-039 P1-5).
+            try:
+                return PaddleOCR(
+                    lang="en",
+                    use_doc_orientation_classify=False,
+                    use_doc_unwarping=False,
+                    use_textline_orientation=False,
+                    text_detection_model_name="PP-OCRv5_mobile_det",
+                    text_recognition_model_name="en_PP-OCRv5_mobile_rec",
+                    text_recognition_batch_size=8,
+                )
+            except TypeError:
+                return PaddleOCR(lang="en")
         try:
             return PaddleOCR(lang="en", show_log=False)
         except TypeError:
@@ -110,11 +127,19 @@ def new_paddle_ocr():
         pinf.Config.enable_mkldnn = orig_enable
 
 
+def _paddleocr_major() -> int:
+    try:
+        import paddleocr
+        return _major(getattr(paddleocr, "__version__", "0"))
+    except Exception:
+        return 0
+
+
 def invoke_ocr(model, image_rgb):
-    """2.x exposes .ocr(); 3.x exposes .predict() (and a deprecated .ocr())."""
-    if hasattr(model, "ocr"):
-        return model.ocr(image_rgb)
-    return model.predict(image_rgb)
+    """2.x exposes .ocr(); 3.x exposes .predict() (its .ocr() is a deprecated alias)."""
+    if hasattr(model, "predict") and (_paddleocr_major() >= 3 or not hasattr(model, "ocr")):
+        return model.predict(image_rgb)
+    return model.ocr(image_rgb)
 
 
 def _scale() -> float:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -18,7 +18,10 @@ from app.observability import setup_logging, metrics_response, get_correlation_i
 from app.circuit_breaker import all_breakers
 from app.pipeline import run_phase1, run_phase1_async
 
-_executor: ProcessPoolExecutor | None = None
+# ADR-039 P2-9: no ProcessPoolExecutor - benchmark (scripts/benchmark_process_pool.py)
+# showed ghost diff + contrast at ~20 ms/page inline; a process pool is slower
+# (image pickling). process_pool stays None for API compatibility.
+_executor = None
 _thread_pool: ThreadPoolExecutor | None = None
 
 
@@ -27,7 +30,6 @@ async def lifespan(app: FastAPI):
     global _executor, _thread_pool
     setup_logging()
     create_pool()
-    _executor = ProcessPoolExecutor(max_workers=config.max_concurrent_pages)
     _thread_pool = ThreadPoolExecutor(max_workers=config.max_concurrent_pages)
     # Initialize job manager with executors
     get_job_manager(process_pool=_executor, thread_pool=_thread_pool)
@@ -37,8 +39,6 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     yield
-    if _executor:
-        _executor.shutdown(wait=True)
     if _thread_pool:
         _thread_pool.shutdown(wait=True)
 

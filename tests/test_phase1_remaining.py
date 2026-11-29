@@ -70,10 +70,28 @@ def test_constructor_falls_back_without_show_log(monkeypatch):
             if "show_log" in kw:
                 raise TypeError("unexpected keyword show_log")
 
-    monkeypatch.setitem(sys.modules, "paddleocr", types.SimpleNamespace(PaddleOCR=FakePaddleOCR, __version__="3.0.0"))
     monkeypatch.setattr(ocr_mod, "_needs_onednn_off", lambda: False)
+    # 2.x: show_log first, plain constructor when rejected
+    monkeypatch.setitem(sys.modules, "paddleocr", types.SimpleNamespace(PaddleOCR=FakePaddleOCR, __version__="2.10.0"))
     ocr_mod.new_paddle_ocr()
     assert calls == [{"lang": "en", "show_log": False}, {"lang": "en"}]
+
+    # 3.x (ADR-039 P1-5): lean mobile det+rec pipeline, never show_log;
+    # plain constructor when an older 3.x rejects the model-name kwargs
+    calls.clear()
+
+    class Fake3:
+        def __init__(self, **kw):
+            calls.append(kw)
+            if "text_detection_model_name" in kw:
+                raise TypeError("unexpected keyword")
+    monkeypatch.setitem(sys.modules, "paddleocr", types.SimpleNamespace(PaddleOCR=Fake3, __version__="3.4.1"))
+    ocr_mod.new_paddle_ocr()
+    assert "show_log" not in calls[0]
+    assert calls[0]["text_detection_model_name"] == "PP-OCRv5_mobile_det"
+    assert calls[0]["text_recognition_model_name"] == "en_PP-OCRv5_mobile_rec"
+    assert calls[0]["use_doc_unwarping"] is False
+    assert calls[-1] == {"lang": "en"}
 
 
 def test_ocr_service_and_ocr_region_use_parser(monkeypatch):
