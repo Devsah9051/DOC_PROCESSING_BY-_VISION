@@ -76,7 +76,41 @@ def compute_suspicion(findings: list[Finding]) -> tuple[float, str, list[str]]:
     return total, tier, rule_ids
 
 
-def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None = None, version_seq: int = 0) -> dict:
+def compute_suspicion_unified(findings: list[Finding]) -> tuple[float, str, list[str]]:
+    """ADR-039 P2-13 (behind unified_scoring): ONE scorer. Uses the Stage 2
+    RULES registry weights - one weight per rule family, the same way Stage 2
+    compute_verdict scores - so Stage 2 and Stage 3 report the same total.
+    Rules outside the registry fall back to the severity weights.
+    Informational findings weigh 0. Thresholds unchanged."""
+    from stages.s2_verify.rules_engine import RULES
+    total = 0.0
+    rule_ids: list[str] = []
+    seen: set[str] = set()
+    for f in findings:
+        if f.severity in ("Informational",) or f.rule_id in seen:
+            continue
+        seen.add(f.rule_id)
+        entry = RULES.get(f.rule_id)
+        w = float(entry[1]) if entry else _severity_to_weight(f.severity)
+        total += w
+        rule_ids.append(f.rule_id)
+    if total >= QUARANTINE_THRESHOLD:
+        tier = "QUARANTINE"
+    elif total >= REVIEW_THRESHOLD:
+        tier = "REVIEW"
+    else:
+        tier = "CLEAN"
+    return round(total, 2), tier, rule_ids
+
+
+def _score(findings: list[Finding]) -> tuple[float, str, list[str]]:
+    if getattr(config, "unified_scoring", False):
+        return compute_suspicion_unified(findings)
+    return compute_suspicion(findings)
+
+
+def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None = None, version_seq: int = 0,
+               skip_cache: bool = False) -> dict:
     """Stage 3 pre-gate (Section 7.2).
 
     Runs before any parsing. Decides whether this version should continue.
@@ -92,7 +126,8 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
     idem_key = idem_hash(upload_id, parser_build_id)
 
     # Check idempotency / result cache
-    cached = db.cache_get(sha256, config.pipeline_version, config.rules_version, parser_build_id)
+    # skip_cache: Stage 1 already read the cache for this upload (ADR-039 P3-20)
+    cached = None if skip_cache else db.cache_get(sha256, config.pipeline_version, config.rules_version, parser_build_id)
     if cached is not None:
         append_log("GATE_DECISION", {
             "upload_id": upload_id,
@@ -157,6 +192,7 @@ def govern_post(
     quarantine_payload: Optional[str] = None,
     scan_findings: list | None = None,
     cdr_applied: bool = False,
+    clean_artifact_sha256: str = "",
 ) -> dict:
     """Stage 3 post-gate (Section 7.2).
 
@@ -236,7 +272,7 @@ def govern_post(
 
     # Stage 3 is the sole tier authority: tier comes from compute_suspicion over
     # consolidated findings (Verdict.findings), not from Stage 2's verdict.status.
-    total, tier, rule_ids = compute_suspicion(findings)
+    total, tier, rule_ids = _score(findings)
 
     # P0-1: Stage 3 may escalate but never downgrade a Stage 2 QUARANTINE.
     s2_quarantine = verdict.status == "QUARANTINE"
@@ -263,7 +299,8 @@ def govern_post(
 
     # Near-duplicate check (Section 7.2 Post-Gate)
     near_dup_service = get_near_dup_service(config)
-    is_dup, dup_reason = near_dup_service.is_near_duplicate(sha256, "")
+    # ADR-039 P2-12: the service receives the REAL clean artifact hash
+    is_dup, dup_reason = near_dup_service.is_near_duplicate(sha256, clean_artifact_sha256 or "")
     if is_dup:
         if "NEAR_DUPLICATE" not in seen_rules:
             seen_rules.add("NEAR_DUPLICATE")
@@ -272,9 +309,12 @@ def govern_post(
                 evidence=dup_reason or "near-duplicate of recent submission",
                 severity="Low",
             ))
-            total, tier, rule_ids = compute_suspicion(findings)
+            total, tier, rule_ids = _score(findings)
             if s2_quarantine:
                 tier = "QUARANTINE"
+            elif tier == "CLEAN":
+                # a near-duplicate always needs a human look: CLEAN -> REVIEW
+                tier = "REVIEW"
             # Recompute tier after near-dup finding
             file_state.risk_tier = tier
             file_state.parse_status = "PARSE_FAILED" if tier == "QUARANTINE" else "REVIEW_HOLD"
@@ -288,6 +328,8 @@ def govern_post(
         reason = f"quarantined: stage2_verdict=QUARANTINE (total={total:.1f})"
     else:
         reason = f"quarantined: total={total:.1f} >= {QUARANTINE_THRESHOLD}"
+    if getattr(config, "unified_scoring", False):
+        reason = f"{reason} (unified_score={total:.2f})"
 
     # Single audit write to governance_audit_log via append_only_log; fail closed (no zero-hash fallback).
     db.audit_insert(upload_id, sha256, tier, rule_ids, quarantine_payload)

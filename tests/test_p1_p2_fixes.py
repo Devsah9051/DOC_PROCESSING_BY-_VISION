@@ -54,12 +54,15 @@ def test_cache_written_and_read_with_same_parser_build_id(clean_pdf, monkeypatch
     import stages.s3_govern as s3
     from app.hash import parser_build_id
     from app.config import config
-    writes, reads = [], []
+    import stages.s1_intake as s1
+    writes, reads, pre_reads = [], [], []
     monkeypatch.setattr(s5, "cache_insert", lambda sha, pv, rv, js, pbid="": writes.append(pbid))
-    monkeypatch.setattr(s3.db, "cache_get", lambda sha, pv, rv, pbid="": reads.append(pbid))
+    monkeypatch.setattr(s1, "cache_get", lambda sha, pv, rv, pbid="": reads.append(pbid))
+    monkeypatch.setattr(s3.db, "cache_get", lambda sha, pv, rv, pbid="": pre_reads.append(pbid))
     pl.run_phase1(clean_pdf, "r.pdf", "u-cache")
     expected = parser_build_id(config)
-    assert expected and writes == [expected] and reads == [expected]
+    # ADR-039 P3-20: ONE cache read per upload (Stage 1), reused by the pre-gate
+    assert expected and writes == [expected] and reads == [expected] and pre_reads == []
 
 
 def test_parser_build_id_changes_with_structure_flags(monkeypatch):
@@ -306,10 +309,17 @@ def test_async_honours_pre_gate_cache_hit(clean_pdf, monkeypatch):
     import app.pipeline as pl
     import stages.s3_govern as s3
     cached = pl.run_phase1(clean_pdf, "r.pdf", "u-c1").model_dump()
+    import stages.s1_intake as s1
+    import app.log as log_mod
     cached["verdict"]["reasons"] = ["from-cache"]
-    monkeypatch.setattr(s3.db, "cache_get", lambda *a, **k: cached)
+    # ADR-039 P3-20: the single cache read is Stage 1's; the hit is audited
+    monkeypatch.setattr(s1, "cache_get", lambda *a, **k: cached)
+    events = []
+    monkeypatch.setattr(log_mod, "_write_entries", lambda entries: events.extend(entries))
     out = asyncio.run(pl.run_phase1_async(clean_pdf, "r.pdf", "u-c2"))
     assert out.verdict.reasons == ["from-cache"]
+    hits = [e for e in events if e["entry_payload"]["payload"].get("decision") == "CACHE_HIT"]
+    assert len(hits) == 1 and hits[0]["entry_payload"]["payload"]["tier"]
 
 
 def test_stage2_exception_is_failed_in_both_drivers(clean_pdf, monkeypatch):

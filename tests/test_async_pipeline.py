@@ -86,7 +86,7 @@ def test_async_pre_gate_before_verify():
             sanitized_artifact=san, scan_findings=[],
         )
 
-    def fake_govern_pre(upload_id, sha256, cfg, scan_findings=None, version_seq=0):
+    def fake_govern_pre(upload_id, sha256, cfg, scan_findings=None, version_seq=0, **kwargs):
         govern_pre_called.append(True)
         return {"proceed": True, "reason": "ok"}
 
@@ -95,10 +95,10 @@ def test_async_pre_gate_before_verify():
         assert govern_pre_called, "govern_pre must be called before verify_pages_async"
         return ([], [], [], "", "CLEAN", type("V", (), {"status": "CLEAN", "score": 0.0, "rules": [], "reasons": []})(), [], "PARSED", "")
 
-    def fake_govern_post(upload_id, sha256, verdict, quarantine_payload=None, scan_findings=None, cdr_applied=False):
+    def fake_govern_post(upload_id, sha256, verdict, quarantine_payload=None, scan_findings=None, cdr_applied=False, **kwargs):
         return {"proceed": True, "reason": "ok", "file_state": None}
 
-    def fake_extract_structure(clean_text, word_records, track, uploaded_at):
+    def fake_extract_structure(clean_text, word_records, track, uploaded_at, **kwargs):
         return type("SR", (), {"sections": [], "fields": [], "date_intervals": [], "labels": [], "rule_flags": [], "manipulation_flags": [], "conservation_ledger": [], "record_root": "root", "pii_ref": "pii", "track": "resume"})()
 
     def fake_build_output(**kwargs):

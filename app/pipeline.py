@@ -10,7 +10,7 @@ import pymupdf
 from app.config import config
 from app.db import cache_get, cache_insert, audit_insert, scan_result_insert_full
 from app.hash import block_hash, clean_hash, record_hash, norm_hash, state_hash, idem_hash, original_sha256
-from app.log import append_log
+from app.log import append_log, LogBatch, batching, flush_batch
 from app.observability import get_correlation_id, record_stage
 from app.schemas import (
     Phase1Output, Verdict, FileState, Finding, Status,
@@ -35,19 +35,6 @@ def _log_db_error(operation: str, exc: Exception) -> None:
     except Exception:
         cid = "unknown"
     append_log("DB_ERROR", {"operation": operation, "error": str(exc), "correlation_id": cid})
-
-
-def _fail_closed(sha256: str, reason: str, timings_ms: dict, versions: dict, doc=None) -> Phase1Output:
-    """Fail closed: log error with correlation_id and return FAILED output."""
-    cid = get_correlation_id()
-    append_log("PIPELINE_FAILED", {"reason": reason, "correlation_id": cid})
-    out = _seal_early_exit(_failed_output(sha256, reason, timings_ms), versions)
-    if doc is not None:
-        try:
-            doc.close()
-        except Exception:
-            pass
-    return out
 
 
 def json_dumps(obj) -> str:
@@ -215,6 +202,31 @@ def _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched
     except Exception as exc:
         _log_db_error("verifier", exc)
         return None
+
+
+def _audit_cache_hit(upload_id: str, sha256: str, cached: Phase1Output) -> None:
+    """Cache hits are audited: GATE_DECISION / CACHE_HIT with the cached tier."""
+    try:
+        tier = cached.file_state.risk_tier if cached.file_state else cached.verdict.status
+        append_log("GATE_DECISION", {
+            "upload_id": upload_id, "sha256": sha256, "decision": "CACHE_HIT",
+            "tier": tier, "report_hash": cached.report_hash,
+        })
+    except Exception as exc:
+        _log_db_error("audit_cache_hit", exc)
+
+
+def _finish_batch(batch, out: Phase1Output, sha256: str) -> Phase1Output:
+    """Flush the upload's log entries in ONE transaction (P3-19). If the audit
+    log cannot be written the upload fails closed (FAILED output)."""
+    try:
+        flush_batch(batch)
+        return out
+    except Exception as exc:
+        try:
+            return _sealed_failed(sha256, f"audit_log_unavailable: {exc}", dict(out.timings_ms or {}), dict(out.versions))
+        except Exception:
+            return out
 
 
 def _audit(upload_id: str, sha256: str, tier: str, rules: list, out: Phase1Output) -> None:
@@ -433,10 +445,12 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
         record("stage1_intake", t0)
 
         if ctx.outcome == "DUPLICATE":
-            # Cache hit: return stored result (Section 12.4)
+            # Cache hit: return stored result (Section 12.4), audited (ADR-039 P3-20)
             if ctx.cached_output is not None:
                 try:
-                    return Phase1Output.model_validate(ctx.cached_output)
+                    cached = Phase1Output.model_validate(ctx.cached_output)
+                    _audit_cache_hit(upload_id, sha256, cached)
+                    return cached
                 except Exception as exc:
                     _log_db_error("cache_validate", exc)
             # Cache hit but cached output invalid
@@ -502,8 +516,9 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
     # ---- Stage 3 pre-gate (before Stage 2 verify) ----
     t0 = _now_ms()
     scan_findings_dicts = _scan_findings_dicts(ctx)
+    # Stage 1 already read the result cache (READY = miss): read it once (P3-20)
     pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts,
-                            version_seq=getattr(ctx, "version_seq", 0))
+                            version_seq=getattr(ctx, "version_seq", 0), skip_cache=True)
     record("stage3_pre_gate", t0)
     if pre_result.get("cached_output") is not None:
         try:
@@ -560,6 +575,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             upload_id, sha256, verdict, quarantine_payload,
             scan_findings=scan_findings_dicts,
             cdr_applied=sanitized_artifact.cdr_applied if sanitized_artifact else False,
+            clean_artifact_sha256=clean_artifact_sha256,
         )
         record("stage3_post_gate", t0)
         file_state = post_result.get("file_state")
@@ -649,7 +665,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
             unmapped_rate=unmapped_rate,
             invariants=invariants,
             as_of=as_of_iso,
-            confidence_model=CONFIDENCE_MODEL if (structure_result.content_tree or None) else None,
+            confidence_model=CONFIDENCE_MODEL if getattr(structure_result, "content_tree", None) else None,
             normalised_roles=raw_roles(structure_result),
         )
 
@@ -672,17 +688,20 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str):
 def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output:
     """ENTRY: run_phase1(file_bytes, filename, upload_id) - sync driver."""
     gen = _phase1_engine(file_bytes, filename, upload_id)
-    try:
-        request = next(gen)
-        while True:
-            try:
-                result = verify_pages(request.doc, request.sha256, config)
-            except Exception as exc:
-                request = gen.throw(exc)
-            else:
-                request = gen.send(result)
-    except StopIteration as stop:
-        return stop.value
+    batch = LogBatch()
+    with batching(batch):
+        try:
+            request = next(gen)
+            while True:
+                try:
+                    result = verify_pages(request.doc, request.sha256, config)
+                except Exception as exc:
+                    request = gen.throw(exc)
+                else:
+                    request = gen.send(result)
+        except StopIteration as stop:
+            out = stop.value
+    return _finish_batch(batch, out, original_sha256(file_bytes))
 
 
 _ENGINE_DONE = object()
@@ -709,16 +728,23 @@ async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, pro
     import asyncio
 
     gen = _phase1_engine(file_bytes, filename, upload_id)
-    step = await asyncio.to_thread(_engine_step, gen, "next")
+    batch = LogBatch()
+
+    def _step(*args):
+        with batching(batch):  # worker-thread context: buffer this step's entries
+            return _engine_step(*args)
+
+    step = await asyncio.to_thread(_step, gen, "next")
     while not (isinstance(step, tuple) and step and step[0] is _ENGINE_DONE):
         request = step
         try:
-            result = await verify_pages_async(
-                request.doc, request.sha256, config,
-                process_pool=process_pool, thread_pool=thread_pool,
-            )
+            with batching(batch):
+                result = await verify_pages_async(
+                    request.doc, request.sha256, config,
+                    process_pool=process_pool, thread_pool=thread_pool,
+                )
         except Exception as exc:
-            step = await asyncio.to_thread(_engine_step, gen, "throw", exc)
+            step = await asyncio.to_thread(_step, gen, "throw", exc)
         else:
-            step = await asyncio.to_thread(_engine_step, gen, "send", result)
-    return step[1]
+            step = await asyncio.to_thread(_step, gen, "send", result)
+    return await asyncio.to_thread(_finish_batch, batch, step[1], original_sha256(file_bytes))

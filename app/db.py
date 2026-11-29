@@ -382,3 +382,40 @@ def scan_result_insert_full(
                 ),
             )
             conn.commit()
+
+
+# ---- ADR-039 P3-17: job results survive restarts (NEW table, additive) ----
+JOB_RESULTS_DDL = """
+CREATE TABLE IF NOT EXISTS job_results (
+    job_id TEXT PRIMARY KEY,
+    upload_id TEXT,
+    sha256 TEXT,
+    status TEXT NOT NULL,
+    output_json TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+)
+"""
+
+
+def job_result_insert(job_id: str, upload_id: str, sha256: str, status: str, output_json: str | None) -> None:
+    with pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(JOB_RESULTS_DDL)
+            cur.execute(
+                "INSERT INTO job_results (job_id, upload_id, sha256, status, output_json) "
+                "VALUES (%s,%s,%s,%s,%s) ON CONFLICT (job_id) DO UPDATE SET status=EXCLUDED.status, "
+                "output_json=EXCLUDED.output_json",
+                (job_id, upload_id, sha256, status, output_json),
+            )
+        conn.commit()
+
+
+def job_result_get(job_id: str):
+    """Return (status, output_json) for a persisted job, else None."""
+    with pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(JOB_RESULTS_DDL)
+            cur.execute("SELECT status, output_json FROM job_results WHERE job_id=%s", (job_id,))
+            row = cur.fetchone()
+        conn.commit()
+    return (row[0], row[1]) if row else None

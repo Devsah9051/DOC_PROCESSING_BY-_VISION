@@ -19,23 +19,34 @@ def db_url():
 
 @pytest.fixture(autouse=True)
 def real_db_pool(db_url, monkeypatch):
-    """Override the stubbed DB pool with a real PostgreSQL pool for log tests."""
+    """Real PostgreSQL pool for log tests, isolated in a THROWAWAY schema.
+
+    Never touches the real append_only_log: the previous version TRUNCATEd the
+    table in whatever database DATABASE_URL pointed at (ADR-040 incident).
+    """
+    import uuid
     try:
-        db.create_pool(db_url)
+        import psycopg
+        from psycopg_pool import ConnectionPool
+        schema = f"egca_test_{uuid.uuid4().hex[:10]}"
+        with psycopg.connect(db_url, connect_timeout=3) as c:
+            c.execute(f'CREATE SCHEMA "{schema}"')
+            c.commit()
+        pool = ConnectionPool(db_url, min_size=1, max_size=2,
+                              kwargs={"options": f"-c search_path={schema}"}, open=True)
     except Exception:
         pytest.skip("PostgreSQL not available; skipping log chain tests")
-    monkeypatch.setattr(db, "pool", lambda: db._pool)
+    monkeypatch.setattr(db, "pool", lambda: pool)
     try:
         with db.pool().connection() as conn:
-            _ensure_log_table(conn)
+            _ensure_log_table(conn)  # empty table inside the throwaway schema
             conn.commit()
-        # Clean slate for each test
-        with db.pool().connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute("TRUNCATE TABLE append_only_log CASCADE")
-            conn.commit()
-    except Exception:
-        pytest.skip("PostgreSQL not available; skipping log chain tests")
+        yield
+    finally:
+        pool.close()
+        with psycopg.connect(db_url) as c:
+            c.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            c.commit()
 
 
 def test_append_log_creates_chain(db_url):

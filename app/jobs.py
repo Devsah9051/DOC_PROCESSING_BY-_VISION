@@ -51,6 +51,8 @@ class Job:
     error: Optional[str] = None
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     created_at: float = field(default_factory=time.time)
+    finished_at: Optional[float] = None
+    upload_id: Optional[str] = None
 
 
 # Stage -> sub-task keys (drive the stepper exactly per spec)
@@ -174,6 +176,37 @@ class JobManager:
         self._process_pool = process_pool
         self._thread_pool = thread_pool
         self._lock = asyncio.Lock()
+        # ADR-039 P3-17: strong references so background tasks are not GC'd
+        self._tasks: set = set()
+
+    def start(self, job: "Job", file_bytes: bytes, filename: str, upload_id: str):
+        """Run the pipeline in the background, keeping a strong task reference
+        until it is done (the done-callback drops it, and the file bytes with it)."""
+        job.upload_id = upload_id
+        task = asyncio.create_task(self.run_pipeline(job, file_bytes, filename, upload_id))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def evict_expired(self, now: Optional[float] = None) -> int:
+        """Drop finished jobs older than job_ttl_seconds (results stay in DB)."""
+        now = time.time() if now is None else now
+        ttl = float(getattr(config, "job_ttl_seconds", 3600))
+        stale = [jid for jid, j in self.jobs.items() if j.finished_at is not None and now - j.finished_at > ttl]
+        for jid in stale:
+            self.jobs.pop(jid, None)
+        return len(stale)
+
+    async def _persist(self, job: "Job") -> None:
+        import json
+        from app import db
+        try:
+            await asyncio.to_thread(
+                db.job_result_insert, job.job_id, job.upload_id, job.sha256, job.status,
+                json.dumps(job.result) if job.result is not None else json.dumps({"error": job.error}),
+            )
+        except Exception:
+            pass  # in-memory result still served; persistence is best-effort
 
     def create_job(self, filename: str, content_type: str, size: int, file_bytes: bytes) -> Job:
         job_id = str(uuid.uuid4())
@@ -185,10 +218,12 @@ class JobManager:
             size=size,
             sha256=sha256,
         )
+        self.evict_expired()
         self.jobs[job_id] = job
         return job
 
     def get_job(self, job_id: str) -> Optional[Job]:
+        self.evict_expired()
         return self.jobs.get(job_id)
 
     async def _emit(self, job: Job, stage: str, task: str, status: str, **kwargs) -> None:
@@ -268,6 +303,9 @@ class JobManager:
             for stage, tasks in STAGE_SUBTASKS.items():
                 for task in tasks:
                     await self._emit(job, stage, task, "failed", output={"error": str(exc)})
+        finally:
+            job.finished_at = time.time()
+            await self._persist(job)
 
     async def event_stream(self, job: Job):
         """Yield SSE events from the job queue until a terminal result event."""

@@ -54,15 +54,36 @@ app.add_middleware(
 )
 
 
+UPLOAD_CHUNK = 1024 * 1024
+
+
+async def read_capped(file: UploadFile, max_bytes: int) -> bytes:
+    """ADR-039 P3-16: stream the upload in chunks; 413 as soon as it exceeds
+    max_bytes, before the whole body is buffered."""
+    buf = bytearray()
+    while True:
+        chunk = await file.read(UPLOAD_CHUNK)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(status_code=413, detail=f"file exceeds max_bytes={max_bytes}")
+    return bytes(buf)
+
+
+def _db_ping() -> None:
+    # Use a short timeout so health checks don't block when DB is unavailable or slow
+    with pool().connection(timeout=1.0) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+            cur.fetchone()
+
+
 @app.get("/health")
 async def health():
     deps = {}
     try:
-        # Use a short timeout so health checks don't block when DB is unavailable or slow
-        with pool().connection(timeout=1.0) as conn:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-                cur.fetchone()
+        await asyncio.to_thread(_db_ping)  # never blocks the event loop (P3-18)
         deps["db"] = "ok"
     except Exception as e:
         deps["db"] = f"error: {e}"
@@ -90,7 +111,7 @@ async def metrics():
 async def phase1(upload_id: str = Form(...), file: UploadFile = File(...)):
     cid = get_correlation_id()
     set_correlation_id(cid)
-    file_bytes = await file.read()
+    file_bytes = await read_capped(file, config.max_bytes)
     filename = file.filename or "upload.pdf"
     output = await run_phase1_async(
         file_bytes, filename, upload_id,
@@ -103,7 +124,7 @@ async def phase1(upload_id: str = Form(...), file: UploadFile = File(...)):
 async def upload(upload_id: Optional[str] = Form(None), file: UploadFile = File(...)):
     """Accept a file, create a processing job, run the pipeline in the background,
     and return a job id for SSE polling."""
-    file_bytes = await file.read()
+    file_bytes = await read_capped(file, config.max_bytes)
     filename = file.filename or "upload.pdf"
     if not upload_id:
         import uuid
@@ -111,7 +132,7 @@ async def upload(upload_id: Optional[str] = Form(None), file: UploadFile = File(
         upload_id = str(uuid.uuid4())
 
     job = get_job_manager().create_job(filename, file.content_type or "application/octet-stream", len(file_bytes), file_bytes)
-    asyncio.create_task(get_job_manager().run_pipeline(job, file_bytes, filename, upload_id))
+    get_job_manager().start(job, file_bytes, filename, upload_id)  # strong task reference (P3-17)
     return JSONResponse(content={"job_id": job.job_id, "upload_id": upload_id, "status": "pending"})
 
 
@@ -137,7 +158,20 @@ async def job_result(job_id: str):
     """Return the final Phase1Output for a completed job."""
     job = get_job_manager().get_job(job_id)
     if not job:
-        raise HTTPException(status_code=404, detail="job not found")
+        # evicted or before a restart: read the persisted result (P3-17)
+        import json
+        from app.db import job_result_get
+        try:
+            row = await asyncio.to_thread(job_result_get, job_id)
+        except Exception:
+            row = None
+        if not row:
+            raise HTTPException(status_code=404, detail="job not found")
+        status, output_json = row
+        payload = json.loads(output_json) if output_json else {}
+        if status == "error":
+            return JSONResponse(content={"status": "error", "error": payload.get("error")}, status_code=500)
+        return JSONResponse(content=payload)
     if job.status == "error":
         return JSONResponse(content={"status": "error", "error": job.error}, status_code=500)
     if job.status != "complete" or job.result is None:
@@ -149,11 +183,11 @@ async def job_result(job_id: str):
 async def audit_log():
     """Return the append-only audit log chain (newest first) plus chain-verified status."""
     try:
-        chain = verify_chain()
+        chain = await asyncio.to_thread(verify_chain)  # off the event loop (P3-18)
     except Exception:
         chain = False
     try:
-        entries = get_log_chain(100)
+        entries = await asyncio.to_thread(get_log_chain, 100)
     except Exception:
         entries = []
     return JSONResponse(content={"chain_verified": chain, "entries": entries})

@@ -74,6 +74,15 @@ CREATE TABLE IF NOT EXISTS scan_results (
 -- All audit entries (governance decisions, seals, file state updates, human decisions,
 -- tombstones, checkpoints) are written here. governance_audit_log is a VIEW over this
 -- table for backward compatibility; no data is deleted.
+CREATE TABLE IF NOT EXISTS job_results (
+    job_id TEXT PRIMARY KEY,
+    upload_id TEXT,
+    sha256 TEXT,
+    status TEXT NOT NULL,
+    output_json TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS append_only_log (
     id BIGSERIAL PRIMARY KEY,
     entry_hash TEXT NOT NULL UNIQUE,
@@ -114,7 +123,7 @@ def init_db(database_url: str | None = None):
         with conn.cursor() as cur:
             cur.execute(SCHEMA)
         conn.commit()
-    print("Database initialized: resume_cache, governance_audit_log, version_registry, outbox, scan_results, append_only_log")
+    print("Database initialized: resume_cache, governance_audit_log, version_registry, outbox, scan_results, job_results, append_only_log")
 
 
 def backfill_governance_audit_log(database_url: str | None = None):
