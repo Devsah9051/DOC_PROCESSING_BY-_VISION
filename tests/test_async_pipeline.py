@@ -21,7 +21,7 @@ def _make_pdf(pages: int = 2) -> bytes:
 
 def test_verify_pages_async_returns_9_tuple():
     doc = pymupdf.open(stream=_make_pdf(2), filetype="pdf")
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         verify_pages_async(doc, "sha_test", process_pool=None, thread_pool=None)
     )
     assert len(result) == 9
@@ -36,7 +36,7 @@ def test_verify_pages_sync_still_works():
 
 def test_verify_pages_async_empty_doc():
     doc = pymupdf.open()
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         verify_pages_async(doc, "sha_empty", process_pool=None, thread_pool=None)
     )
     assert result[0] == []
@@ -45,7 +45,7 @@ def test_verify_pages_async_empty_doc():
 
 def test_verify_pages_async_multiple_pages():
     doc = pymupdf.open(stream=_make_pdf(3), filetype="pdf")
-    result = asyncio.get_event_loop().run_until_complete(
+    result = asyncio.run(
         verify_pages_async(doc, "sha_multi", process_pool=None, thread_pool=None)
     )
     assert len(result[0]) == 3
