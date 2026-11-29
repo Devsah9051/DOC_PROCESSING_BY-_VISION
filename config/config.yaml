@@ -86,3 +86,36 @@ negative_pairs:
 
 # Independent verifier (Section 4.5)
 verifier_enabled: false
+
+# Async pipeline (ADR-028)
+max_concurrent_pages: 4
+
+# DB pool (ADR-030)
+db_pool_min_size: 2
+db_pool_max_size: 10
+db_query_timeout: 10
+
+# Observability (ADR-031)
+metrics_enabled: true
+tracing_enabled: false
+log_format: json
+log_level: INFO
+
+# Stage 3 external services (ADR-029)
+version_service_enabled: false
+version_service_url: ""
+version_service_timeout: 5
+job_service_enabled: false
+job_service_url: ""
+job_service_timeout: 5
+near_dup_service_enabled: false
+near_dup_service_url: ""
+near_dup_service_timeout: 5
+circuit_failure_threshold: 3
+circuit_open_seconds: 60
+
+# OCR service (ADR-027)
+ocr_timeout: 30
+ocr_circuit_failure_threshold: 3
+ocr_circuit_open_seconds: 30
+ocr_batch_enabled: true

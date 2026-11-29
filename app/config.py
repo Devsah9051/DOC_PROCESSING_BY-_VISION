@@ -50,6 +50,34 @@ class Config:
     negative_pairs: List[List[str]] = field(default_factory=list)
     # Independent verifier (Section 4.5)
     verifier_enabled: bool = False
+    # Async pipeline (ADR-028)
+    max_concurrent_pages: int = 4
+    # DB pool (ADR-030)
+    db_pool_min_size: int = 2
+    db_pool_max_size: int = 10
+    db_query_timeout: int = 10
+    # Observability (ADR-031)
+    metrics_enabled: bool = True
+    tracing_enabled: bool = False
+    log_format: str = "json"
+    log_level: str = "INFO"
+    # Stage 3 external services (ADR-029)
+    version_service_enabled: bool = False
+    version_service_url: str = ""
+    version_service_timeout: int = 5
+    job_service_enabled: bool = False
+    job_service_url: str = ""
+    job_service_timeout: int = 5
+    near_dup_service_enabled: bool = False
+    near_dup_service_url: str = ""
+    near_dup_service_timeout: int = 5
+    circuit_failure_threshold: int = 3
+    circuit_open_seconds: int = 60
+    # OCR service (ADR-027)
+    ocr_timeout: int = 30
+    ocr_circuit_failure_threshold: int = 3
+    ocr_circuit_open_seconds: int = 30
+    ocr_batch_enabled: bool = True
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Config":
@@ -96,6 +124,29 @@ class Config:
             normalise_jd_enabled=bool(data.get("normalise_jd_enabled", False)),
             negative_pairs=data.get("negative_pairs", []),
             verifier_enabled=bool(data.get("verifier_enabled", False)),
+            max_concurrent_pages=int(data.get("max_concurrent_pages", 4)),
+            db_pool_min_size=int(data.get("db_pool_min_size", 2)),
+            db_pool_max_size=int(data.get("db_pool_max_size", 10)),
+            db_query_timeout=int(data.get("db_query_timeout", 10)),
+            metrics_enabled=bool(data.get("metrics_enabled", True)),
+            tracing_enabled=bool(data.get("tracing_enabled", False)),
+            log_format=str(data.get("log_format", "json")),
+            log_level=str(data.get("log_level", "INFO")),
+            version_service_enabled=bool(data.get("version_service_enabled", False)),
+            version_service_url=str(data.get("version_service_url", "")),
+            version_service_timeout=int(data.get("version_service_timeout", 5)),
+            job_service_enabled=bool(data.get("job_service_enabled", False)),
+            job_service_url=str(data.get("job_service_url", "")),
+            job_service_timeout=int(data.get("job_service_timeout", 5)),
+            near_dup_service_enabled=bool(data.get("near_dup_service_enabled", False)),
+            near_dup_service_url=str(data.get("near_dup_service_url", "")),
+            near_dup_service_timeout=int(data.get("near_dup_service_timeout", 5)),
+            circuit_failure_threshold=int(data.get("circuit_failure_threshold", 3)),
+            circuit_open_seconds=int(data.get("circuit_open_seconds", 60)),
+            ocr_timeout=int(data.get("ocr_timeout", 30)),
+            ocr_circuit_failure_threshold=int(data.get("ocr_circuit_failure_threshold", 3)),
+            ocr_circuit_open_seconds=int(data.get("ocr_circuit_open_seconds", 30)),
+            ocr_batch_enabled=bool(data.get("ocr_batch_enabled", True)),
         )
 
     def weight(self, rule_id: str) -> float:

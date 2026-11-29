@@ -41,11 +41,17 @@ EGCA Phase 1/
 ├── stages/                       # Pipeline stages
 │   ├── s1_intake.py              # Stage 1: file validation, hashing, cache check
 │   ├── s2_verify/                # Stage 2: verification submodules
-│   │   ├── __init__.py           # verify_pages() — main entry
-│   │   ├── rules.py              # Cheap rules (tiny font, opacity, off-page, etc.)
-│   │   ├── render.py             # Page rendering, ghost diff, contrast
-│   │   ├── ocr.py                # OCR engine (PaddleOCR) + triggers
-│   │   └── verdict.py            # Verdict computation (CLEAN/REVIEW/QUARANTINE)
+│   │   ├── __init__.py           # verify_pages() — thin orchestrator (~95 lines)
+│   │   ├── text_extractor.py     # Text-layer word extraction (spans, fonts, OCG)
+│   │   ├── rules_engine.py       # Cheap rules + font rules + injection scan
+│   │   ├── render_engine.py      # Page rendering, ghost diff, contrast, crop
+│   │   ├── ocr_gate.py           # OCR trigger determination + region batching
+│   │   ├── ocr.py                # OCR engine (PaddleOCR)
+│   │   ├── injection_scanner.py  # Hidden-source injection scanning
+│   │   ├── verdict_engine.py     # Classification, verdict, clean text
+│   │   ├── rules.py              # Re-export shim → rules_engine
+│   │   ├── render.py             # Re-export shim → render_engine
+│   │   └── verdict.py            # Re-export shim → verdict_engine
 │   ├── s3_govern.py              # Stage 3: pre-gate/post-gate, suspicion rating
 │   ├── s4_structure.py           # Stage 4: section detection, field extraction
 │   └── s5_normalise.py           # Stage 5: skill normalisation, sealing, cache write
@@ -91,7 +97,7 @@ Returns an `IntakeContext` with the document handle, SHA-256, and cache status.
 
 ### Stage 2 — Verify (`stages/s2_verify/`)
 
-Core verification layer. Runs deterministic checks before any heavy models:
+Core verification layer, decomposed into 6 components behind a thin orchestrator (ADR-026). `verify_pages()` in `__init__.py` (~95 lines) coordinates: `text_extractor` (word extraction), `rules_engine` (cheap/font rules), `render_engine` (render/ghost-diff/contrast), `ocr_gate` (OCR trigger + region batching), `injection_scanner` (hidden-source scan), `verdict_engine` (classification/verdict/clean-text). Runs deterministic checks before any heavy models:
 
 **Detection (D0) — per word:**
 - Invisible render mode (text rendering mode 3)

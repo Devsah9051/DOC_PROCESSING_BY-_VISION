@@ -32,3 +32,10 @@ Thumbs.db
 
 # Node dependencies
 frontend/node_modules/
+
+# Debug/test scripts (keep local only — root level only, not tests/)
+/debug_*.py
+/check_*.py
+/test_*.py
+*.pdf
+upload-module/

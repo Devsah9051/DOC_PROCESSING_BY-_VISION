@@ -16,5 +16,12 @@ Pre-gate and post-gate governance decisions.
 See `checkpoints/stage3_govern.md` for full spec gap analysis.
 
 ## Known Stubs
-- `latest_version_ok()` — not wired to external service
-- `job_open_ok()` — not wired to external service
+- `latest_version_ok()` — **RESOLVED** (ADR-029): `VersionCheckService` with HTTP adapter
+- `job_open_ok()` — **RESOLVED** (ADR-029): `JobOpenCheckService` with HTTP adapter
+
+## External Services (ADR-029)
+- `VersionCheckService` — epoch fencing (SUPERSEDED rejection)
+- `JobOpenCheckService` — state watcher (ARCHIVED_INACTIVE detection)
+- `NearDuplicateService` — near-duplicate check (NEAR_DUPLICATE finding)
+- All services have HTTP adapters with circuit breaker (3 failures → 60s open, fail-open)
+- All services default to disabled (Null adapters with permissive defaults)

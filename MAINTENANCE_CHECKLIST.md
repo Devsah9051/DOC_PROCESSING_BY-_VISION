@@ -89,6 +89,35 @@
 | 84 | `tests/test_s5_normalise.py` | NEW: 9 tests for negative pairs, provenance, status, relations, unmapped rate, value normaliser, fuzzy-from-config, Stage 5 fields in hash | DONE |
 | 85 | `tests/test_verifier.py` | NEW: 6 tests for L1 integrity pass/fail, L2 reproduce, L3 non-PDF graceful, verify_all runs L1 | DONE |
 | 86 | `ARCHITECTURE_DECISIONS.md` | Added ADR-023 (Stage 4 rules/flags), ADR-024 (Stage 5 normalisation), ADR-025 (verifier); updated test count to 146 | DONE |
+| 87 | `stages/s2_verify/text_extractor.py` | NEW: extracted _extract_text_words, _word_id, _image_area_ratio from __init__.py | DONE |
+| 88 | `stages/s2_verify/rules_engine.py` | NEW: moved all code from rules.py | DONE |
+| 89 | `stages/s2_verify/render_engine.py` | NEW: moved all code from render.py + _crop | DONE |
+| 90 | `stages/s2_verify/ocr_gate.py` | NEW: OCR trigger determination + region batching + _audit_sample | DONE |
+| 91 | `stages/s2_verify/injection_scanner.py` | NEW: hidden-source injection scanning (metadata/links/annotations) | DONE |
+| 92 | `stages/s2_verify/verdict_engine.py` | NEW: moved from verdict.py, import updated to rules_engine | DONE |
+| 93 | `stages/s2_verify/__init__.py` | Slimmed to ~95-line thin orchestrator | DONE |
+| 94 | `stages/s2_verify/rules.py` | Converted to re-export shim → rules_engine | DONE |
+| 95 | `stages/s2_verify/render.py` | Converted to re-export shim → render_engine | DONE |
+| 96 | `stages/s2_verify/verdict.py` | Converted to re-export shim → verdict_engine | DONE |
+| 97 | `ARCHITECTURE_DECISIONS.md` | Added ADR-026 (Stage 2 component decomposition) | DONE |
+| 98 | `stages/s2_verify/ocr_service.py` | NEW: OCRService class — thread-safe, batch OCR, circuit breaker, health check | DONE |
+| 99 | `stages/s2_verify/ocr_gate.py` | Updated run_ocr_gate to use batch_ocr_page (one inference per page) | DONE |
+| 100 | `app/main.py` | Lifespan warm_up() + /health OCR status | DONE |
+| 101 | `app/circuit_breaker.py` | NEW: CircuitBreaker class + 5 pre-configured instances | DONE |
+| 102 | `app/config.py` + `config/config.yaml` | Added ocr_timeout, ocr_circuit_failure_threshold, ocr_circuit_open_seconds, ocr_batch_enabled | DONE |
+| 103 | `ARCHITECTURE_DECISIONS.md` | Added ADR-027 (OCR service architecture) | DONE |
+| 104 | `stages/s2_verify/__init__.py` | Added verify_pages_async() with page-level concurrency | DONE |
+| 105 | `app/pipeline.py` | Added run_phase1_async() async entry | DONE |
+| 106 | `app/main.py` | Async /phase1 endpoint, ProcessPoolExecutor + ThreadPoolExecutor | DONE |
+| 107 | `stages/s3_govern_services.py` | NEW: abstract base classes + HTTP adapters + circuit breaker | DONE |
+| 108 | `stages/s3_govern.py` | Epoch fencing + state watcher + near-duplicate check | DONE |
+| 109 | `app/observability.py` | NEW: Prometheus metrics, JSON logging, OTel tracing | DONE |
+| 110 | `app/db.py` | Pool sizing, transaction() context manager, db_execute() | DONE |
+| 111 | `app/__init__.py` | NEW: package marker | DONE |
+| 112 | `pyproject.toml` | Added no_stress marker + prometheus/opentelemetry deps | DONE |
+| 113 | `tests/conftest.py` | stub_db respects no_stress marker | DONE |
+| 114 | 5 test files | Added no_stress marker + deferred imports | DONE |
+| 115 | `ARCHITECTURE_DECISIONS.md` | Added ADR-028 through ADR-031 | DONE |
 
 ## Test Status
 | Metric | Value |

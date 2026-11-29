@@ -13,8 +13,10 @@ from app.config import config
 
 
 @pytest.fixture(autouse=True)
-def stub_db(monkeypatch):
+def stub_db(monkeypatch, request):
     """Stub the DB layer so tests run without a live PostgreSQL."""
+    if request.node.get_closest_marker("no_stress"):
+        return
     import app.pipeline as pl
     import stages.s1_intake as s1
 

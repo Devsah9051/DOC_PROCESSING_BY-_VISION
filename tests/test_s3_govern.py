@@ -5,7 +5,15 @@ from stages.s3_govern import govern_pre, govern_post
 
 
 def test_govern_pre_clean_proceeds():
-    result = govern_pre("u1", "sha", type("Config", (), {"pipeline_version": "1.0.0", "rules_version": "1.0.0", "weights": {}, "scan_enabled": False})())
+    cfg = type("Config", (), {
+        "pipeline_version": "1.0.0", "rules_version": "1.0.0",
+        "weights": {}, "scan_enabled": False,
+        "version_service_enabled": False, "version_service_url": "", "version_service_timeout": 5,
+        "job_service_enabled": False, "job_service_url": "", "job_service_timeout": 5,
+        "near_dup_service_enabled": False, "near_dup_service_url": "", "near_dup_service_timeout": 5,
+        "circuit_failure_threshold": 3, "circuit_open_seconds": 60,
+    })()
+    result = govern_pre("u1", "sha", cfg)
     assert result["proceed"] is True
 
 

@@ -5,6 +5,8 @@ from typing import Optional
 
 from psycopg_pool import ConnectionPool
 
+from app.config import config
+
 _pool: Optional[ConnectionPool] = None
 
 
@@ -25,6 +27,9 @@ def seal_key() -> str:
 def create_pool(db_url: str | None = None, **kwargs) -> ConnectionPool:
     global _pool
     url = db_url or database_url()
+    kwargs.setdefault("min_size", config.db_pool_min_size)
+    kwargs.setdefault("max_size", config.db_pool_max_size)
+    kwargs.setdefault("timeout", float(config.db_query_timeout))
     _pool = ConnectionPool(url, **kwargs)
     return _pool
 
@@ -33,6 +38,33 @@ def pool() -> ConnectionPool:
     if _pool is None:
         raise RuntimeError("DB pool not initialised. Call create_pool() in lifespan.")
     return _pool
+
+
+from contextlib import contextmanager
+from app.circuit_breaker import get_db_breaker
+
+
+@contextmanager
+def transaction():
+    """Transaction context manager: commit on success, rollback on exception."""
+    with pool().connection() as conn:
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def db_execute(operation: str, fn, *args, fallback=None, **kwargs):
+    """Execute a DB function with circuit breaker + metrics."""
+    import time
+    from app.observability import record_db_query
+    breaker = get_db_breaker()
+    t0 = time.monotonic()
+    result = breaker.call(fn, *args, fallback=fallback, **kwargs)
+    record_db_query(operation, (time.monotonic() - t0) * 1000)
+    return result
 
 
 # ---- queries ----

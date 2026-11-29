@@ -1,7 +1,7 @@
 # Stage 2: Verify — Checkpoint Log
 
 ## Overview
-**Files:** `stages/s2_verify/__init__.py`, `stages/s2_verify/rules.py`, `stages/s2_verify/render.py`, `stages/s2_verify/ocr.py`, `stages/s2_verify/verdict.py`
+**Files:** `stages/s2_verify/__init__.py`, `stages/s2_verify/text_extractor.py`, `stages/s2_verify/rules_engine.py`, `stages/s2_verify/render_engine.py`, `stages/s2_verify/ocr_gate.py`, `stages/s2_verify/injection_scanner.py`, `stages/s2_verify/verdict_engine.py`, `stages/s2_verify/ocr.py`, `stages/s2_verify/rules.py` (shim), `stages/s2_verify/render.py` (shim), `stages/s2_verify/verdict.py` (shim)
 **Pipeline Role:** Core verification — text-layer extraction, rule scanning, render/ghost-diff/contrast, OCR fallback, text/OCR matching, injection scanning, verdict computation.
 **Dependents:** `app/pipeline.py:verify_pages()` call.
 
@@ -42,6 +42,20 @@ Returns block records, flags, matched words, OCR-only words, clean_text, verdict
 | 7 | `stages/s2_verify/verdict.py` | Case-insensitive weight lookup | Config keys lowercase, rule IDs UPPER_SNAKE |
 | 8 | `stages/s2_verify/rules.py` | Added COVERED_BY_SHAPE rule | Text covered by white rect |
 | 9 | `stages/s2_verify/rules.py` | Added `\u00b7` to ZERO_WIDTH chars | PyMuPDF converts `\u200b` to `\u00b7` |
+| 10 | `stages/s2_verify/text_extractor.py` | NEW: extracted _extract_text_words, _word_id, _image_area_ratio from __init__.py | Component decomposition (ADR-026) |
+| 11 | `stages/s2_verify/rules_engine.py` | NEW: moved all code from rules.py | Component decomposition (ADR-026) |
+| 12 | `stages/s2_verify/render_engine.py` | NEW: moved all code from render.py + _crop from __init__.py | Component decomposition (ADR-026) |
+| 13 | `stages/s2_verify/ocr_gate.py` | NEW: extracted OCR gate logic + _audit_sample from __init__.py | Component decomposition (ADR-026) |
+| 14 | `stages/s2_verify/injection_scanner.py` | NEW: extracted hidden-source scanning from __init__.py | Component decomposition (ADR-026) |
+| 15 | `stages/s2_verify/verdict_engine.py` | NEW: moved all code from verdict.py (import updated to rules_engine) | Component decomposition (ADR-026) |
+| 16 | `stages/s2_verify/__init__.py` | Slimmed to ~95-line orchestrator importing from components | Component decomposition (ADR-026) |
+| 17 | `stages/s2_verify/rules.py` | Converted to re-export shim → rules_engine | Backward compatibility |
+| 18 | `stages/s2_verify/render.py` | Converted to re-export shim → render_engine | Backward compatibility |
+| 19 | `stages/s2_verify/verdict.py` | Converted to re-export shim → verdict_engine | Backward compatibility |
+| 20 | `stages/s2_verify/ocr_service.py` | NEW: OCRService class — thread-safe singleton, batch OCR, circuit breaker, health check | OCR architecture redesign (ADR-027) |
+| 21 | `stages/s2_verify/ocr_gate.py` | Updated run_ocr_gate to use batch_ocr_page instead of per-region ocr_region | OCR architecture redesign (ADR-027) |
+| 22 | `app/main.py` | Lifespan calls ocr_service.warm_up(); /health includes OCR status | OCR architecture redesign (ADR-027) |
+| 23 | `app/circuit_breaker.py` | NEW: CircuitBreaker class + 5 pre-configured instances (ocr, render, db, version, job) | OCR architecture redesign (ADR-027) |
 
 ---
 
@@ -112,11 +126,17 @@ Returns block records, flags, matched words, OCR-only words, clean_text, verdict
 ---
 
 ## Relevant File Links
-- `stages/s2_verify/__init__.py` — verify_pages() main entry
-- `stages/s2_verify/rules.py` — cheap_rules, font_rules, injection_scan
-- `stages/s2_verify/render.py` — render_page, make_text_erased, ghost_diff, contrast
+- `stages/s2_verify/__init__.py` — verify_pages() thin orchestrator
+- `stages/s2_verify/text_extractor.py` — _extract_text_words, _word_id, _image_area_ratio
+- `stages/s2_verify/rules_engine.py` — cheap_rules, font_rules, injection_scan
+- `stages/s2_verify/render_engine.py` — render_page, make_text_erased, ghost_diff, contrast, _crop
+- `stages/s2_verify/ocr_gate.py` — run_ocr_gate, _determine_regions, _audit_sample
 - `stages/s2_verify/ocr.py` — ocr_region, ocr_image
-- `stages/s2_verify/verdict.py` — classify_text_layer, compute_verdict
+- `stages/s2_verify/injection_scanner.py` — scan_injection_sources
+- `stages/s2_verify/verdict_engine.py` — classify_text_layer, compute_verdict, build_clean_text
+- `stages/s2_verify/rules.py` — re-export shim → rules_engine
+- `stages/s2_verify/render.py` — re-export shim → render_engine
+- `stages/s2_verify/verdict.py` — re-export shim → verdict_engine
 - `config/config.yaml` — Stage 2 config keys
 - `tests/test_s2_verify.py` — unit tests
 - `tests/test_pipeline.py` — integration tests

@@ -3,30 +3,42 @@ from __future__ import annotations
 import asyncio
 import os
 from contextlib import asynccontextmanager
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from app.config import config
-from app.db import create_pool
+from app.db import create_pool, pool
 from app.jobs import job_manager
 from app.log import get_log_chain, verify_chain
-from app.pipeline import run_phase1
+from app.observability import setup_logging, metrics_response, get_correlation_id, set_correlation_id
+from app.circuit_breaker import all_breakers
+from app.pipeline import run_phase1, run_phase1_async
 
 _executor: ProcessPoolExecutor | None = None
+_thread_pool: ThreadPoolExecutor | None = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _executor
+    global _executor, _thread_pool
+    setup_logging()
     create_pool()
-    _executor = ProcessPoolExecutor(max_workers=2)
+    _executor = ProcessPoolExecutor(max_workers=config.max_concurrent_pages)
+    _thread_pool = ThreadPoolExecutor(max_workers=config.max_concurrent_pages)
+    try:
+        from stages.s2_verify.ocr_service import get_ocr_service
+        get_ocr_service().warm_up()
+    except Exception:
+        pass
     yield
     if _executor:
         _executor.shutdown(wait=True)
+    if _thread_pool:
+        _thread_pool.shutdown(wait=True)
 
 
 app = FastAPI(title="EGCA Phase 1", lifespan=lifespan)
@@ -42,15 +54,45 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "pipeline_version": config.pipeline_version}
+    deps = {}
+    try:
+        with pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        deps["db"] = "ok"
+    except Exception as e:
+        deps["db"] = f"error: {e}"
+    try:
+        from stages.s2_verify.ocr_service import get_ocr_service
+        deps["ocr"] = get_ocr_service().health_check()
+    except Exception as e:
+        deps["ocr"] = f"error: {e}"
+    deps["circuits"] = {b.status()["name"]: b.status()["state"] for b in all_breakers()}
+    return {
+        "status": "ok",
+        "pipeline_version": config.pipeline_version,
+        "correlation_id": get_correlation_id(),
+        "dependencies": deps,
+    }
+
+
+@app.get("/metrics")
+async def metrics():
+    data, content_type = metrics_response()
+    return Response(content=data, media_type=content_type)
 
 
 @app.post("/phase1")
 async def phase1(upload_id: str = Form(...), file: UploadFile = File(...)):
+    cid = get_correlation_id()
+    set_correlation_id(cid)
     file_bytes = await file.read()
     filename = file.filename or "upload.pdf"
-    loop = asyncio.get_event_loop()
-    output = await loop.run_in_executor(_executor, run_phase1, file_bytes, filename, upload_id)
+    output = await run_phase1_async(
+        file_bytes, filename, upload_id,
+        process_pool=_executor, thread_pool=_thread_pool,
+    )
     return JSONResponse(content=output.model_dump())
 
 

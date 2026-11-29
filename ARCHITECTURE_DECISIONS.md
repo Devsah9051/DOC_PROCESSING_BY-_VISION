@@ -436,4 +436,146 @@ All levels behind `verifier_enabled=false` (default). New file only; no existing
 **Last Updated:** 2026-11-28  
 **Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
 
+---
+
+## Decision ADR-026: Stage 2 Verify — Component Decomposition
+
+**Status:** Implemented
+**Scope:** `stages/s2_verify/text_extractor.py` (new), `stages/s2_verify/rules_engine.py` (new), `stages/s2_verify/render_engine.py` (new), `stages/s2_verify/ocr_gate.py` (new), `stages/s2_verify/injection_scanner.py` (new), `stages/s2_verify/verdict_engine.py` (new), `stages/s2_verify/__init__.py` (slimmed to orchestrator)
+
+### Motivation
+`verify_pages()` was a 375-line function with 10 responsibilities, creating maintenance risk and making unit testing of individual concerns impossible.
+
+### Decomposition
+| Component | File | Responsibility |
+|-----------|------|----------------|
+| Text extraction | `text_extractor.py` | `_extract_text_words()`, `_word_id()`, `_image_area_ratio()` |
+| Rules engine | `rules_engine.py` | `cheap_rules()`, `font_rules()`, `injection_scan()` (moved from `rules.py`) |
+| Render engine | `render_engine.py` | `render_page()`, `make_text_erased()`, `ghost_diff()`, `contrast()`, `_crop()` (moved from `render.py`) |
+| OCR gate | `ocr_gate.py` | `run_ocr_gate()`, `_determine_regions()`, `_audit_sample()` |
+| Injection scanner | `injection_scanner.py` | `scan_injection_sources()` — metadata/links/annotations |
+| Verdict engine | `verdict_engine.py` | `classify_text_layer()`, `compute_verdict()`, `build_clean_text()` (moved from `verdict.py`) |
+
+### Backward Compatibility
+`rules.py`, `render.py`, `verdict.py` retained as re-export shims so existing test imports (`from stages.s2_verify.rules import ...`) continue to work without modification.
+
+### Dependency Graph (DAG — no cycles)
+`text_extractor` → (none) · `rules_engine` → (config) · `render_engine` → (config) · `ocr_gate` → `ocr`, `render_engine`, `rules_engine`, `text_extractor` · `injection_scanner` → `rules_engine` · `verdict_engine` → `rules_engine`, `ocr` · `__init__` → all above
+
+### Orchestrator
+`verify_pages()` reduced to ~95 lines: iterate pages → extract → rules → render/ghost/contrast → OCR gate → classify → injection scan → verdict → clean text → block hashes → return 9-tuple (signature unchanged).
+
+**Last Updated:** 2026-11-28  
+**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+
+---
+
+## Decision ADR-027: OCR Service Architecture — Batch, Thread-Safe, Circuit-Breaker
+
+**Status:** Implemented
+**Scope:** `stages/s2_verify/ocr_service.py` (new), `stages/s2_verify/ocr_gate.py` (updated), `app/main.py` (lifespan warm-up), `app/circuit_breaker.py` (new), `app/config.py` + `config/config.yaml` (new keys)
+
+### Motivation
+- Global `_ocr_singleton` in `ocr.py` not thread-safe under concurrent requests
+- First-request latency spike (~30-60s model download + init)
+- Per-region OCR calls: O(n_regions) inferences instead of O(1) per page
+
+### Architecture
+| Feature | Implementation |
+|---------|---------------|
+| Thread-safe singleton | `OCRService.__new__()` with `threading.Lock` |
+| Model pre-load | `warm_up()` called at FastAPI lifespan startup |
+| Batch OCR | `batch_ocr_page()` — one `predict()` per page |
+| Circuit breaker | 3 failures → 30s open; falls back to text-layer only |
+| Health check | `health_check()` returns `{ready, model_loaded, circuit_state, failures, total_calls}` |
+
+### Config Keys
+| Key | Default | Purpose |
+|-----|---------|---------|
+| `ocr_timeout` | 30 | Seconds per OCR call |
+| `ocr_circuit_failure_threshold` | 3 | Failures before circuit opens |
+| `ocr_circuit_open_seconds` | 30 | Circuit open duration |
+| `ocr_batch_enabled` | true | Enable batch OCR mode |
+
+**Last Updated:** 2026-11-29  
+**Total Tests:** 146 (143 passed, 3 skipped without PostgreSQL)
+
+---
+
+## Decision ADR-028: Async Pipeline — Page-Level Concurrency
+
+**Status:** Implemented
+**Scope:** `stages/s2_verify/__init__.py` (verify_pages_async), `app/pipeline.py` (run_phase1_async), `app/main.py` (dual pools)
+
+### Motivation
+Fully synchronous pipeline blocks FastAPI during verification. CPU-bound render blocks I/O-bound OCR.
+
+### Architecture
+| Phase | Concurrency | Executor |
+|-------|------------|----------|
+| Extract + render | Sequential | Main thread (PyMuPDF not thread-safe) |
+| Ghost diff + contrast | Concurrent | ProcessPoolExecutor |
+| OCR batch | Concurrent | ThreadPoolExecutor |
+| Classify + verdict | Sequential | Main thread |
+
+### Bounded Concurrency
+`asyncio.Semaphore(max_concurrent_pages)` (default 4) prevents resource exhaustion.
+
+### Backward Compatibility
+`verify_pages()` and `run_phase1()` sync paths preserved for tests.
+
+---
+
+## Decision ADR-029: Stage 3 Govern — External Service Integrations
+
+**Status:** Implemented
+**Scope:** `stages/s3_govern_services.py` (new), `stages/s3_govern.py` (updated)
+
+### Motivation
+`latest_version_ok()` and `job_open_ok()` were stubs. Epoch fencing, state watcher, near-duplicate check unimplemented.
+
+### Architecture
+| Service | Abstract Base | HTTP Adapter | Fail-Open Default |
+|---------|--------------|--------------|-------------------|
+| Version check | `VersionCheckService` | `HttpVersionCheckService` | `NullVersionCheckService` |
+| Job open | `JobOpenCheckService` | `HttpJobOpenCheckService` | `NullJobOpenCheckService` |
+| Near-duplicate | `NearDuplicateService` | `HttpNearDuplicateService` | `NullNearDuplicateService` |
+
+### Integration
+- `govern_pre()`: version check → SUPERSEDED → job check → ARCHIVED_INACTIVE
+- `govern_post()`: near-duplicate → NEAR_DUPLICATE finding
+
+---
+
+## Decision ADR-030: Circuit Breaker Pattern
+
+**Status:** Implemented
+**Scope:** `app/circuit_breaker.py` (new)
+
+### Problem
+No circuit breakers on external/OCR/DB calls. Cascading failures possible.
+
+### Solution
+`CircuitBreaker` class with `failure_threshold`, `open_seconds`, `call()`, `status()`, `reset()`.
+5 pre-configured instances: OCR (3→30s), Render (3→30s), DB (5→30s), Version (3→60s), Job (3→60s).
+
+---
+
+## Decision ADR-031: Observability — Metrics, Tracing, Structured Logging
+
+**Status:** Implemented
+**Scope:** `app/observability.py` (new), `app/main.py` (/metrics, /health), `app/db.py` (transaction, db_execute)
+
+### Metrics
+Prometheus `/metrics` endpoint: counters (pipeline, DB, OCR), histograms (stage/DB duration), gauge (circuit state).
+
+### Health
+`/health` returns dependency health: DB, OCR, circuit breakers.
+
+### Logging
+Structured JSON with correlation IDs via `ContextVar`.
+
+### DB Optimization
+Connection pool sizing from config, `transaction()` context manager, `db_execute()` with circuit breaker.
+
 

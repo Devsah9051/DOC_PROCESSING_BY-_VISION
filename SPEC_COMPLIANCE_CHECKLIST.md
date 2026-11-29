@@ -82,31 +82,31 @@
 ## Section 6 — Stage 2: Parse and Visual Verification
 
 ### 6.1-6.2 Steps
-- [x] Parse text layer (words, fonts, sizes, colours, positions, render modes) — `stages/s2_verify/__init__.py`
+- [x] Parse text layer (words, fonts, sizes, colours, positions, render modes) — `stages/s2_verify/text_extractor.py`
 - [x] Links, annotations, metadata → side channel
-- [x] Render at pinned DPI — `stages/s2_verify/render.py`
+- [x] Render at pinned DPI — `stages/s2_verify/render_engine.py`
 - [ ] Split page into frames
 - [ ] Rotate page upright
-- [x] Render with and without text layer — `stages/s2_verify/render.py`
-- [x] D0 Metadata and contrast detection — `stages/s2_verify/rules.py`
-- [x] D1 Ghost diff — `stages/s2_verify/render.py`
+- [x] Render with and without text layer — `stages/s2_verify/render_engine.py`
+- [x] D0 Metadata and contrast detection — `stages/s2_verify/rules_engine.py`
+- [x] D1 Ghost diff — `stages/s2_verify/render_engine.py`
 - [ ] Keyed audit sample (HMAC)
-- [x] OCR on scanned pages — `stages/s2_verify/ocr.py`
+- [x] OCR on scanned pages — `stages/s2_verify/ocr_gate.py`, `stages/s2_verify/ocr.py`
 - [ ] OCR on anomaly triggers
-- [x] Verdicts — `stages/s2_verify/verdict.py`
+- [x] Verdicts — `stages/s2_verify/verdict_engine.py`
 - [ ] Rebuild reading order
 
 ### 6.3 Detection Layer
-- [x] D0: invisible render mode, tiny font, off-page, contrast, covered by shape — `stages/s2_verify/rules.py`
-- [x] D1: ghost diff — `stages/s2_verify/render.py`
+- [x] D0: invisible render mode, tiny font, off-page, contrast, covered by shape — `stages/s2_verify/rules_engine.py`
+- [x] D1: ghost diff — `stages/s2_verify/render_engine.py`
 - [ ] Keyed audit sample
 - [x] Scanned pages and odd font maps
 
 ### 6.4 Colour Contrast Rule
-- [x] Luminance contrast ratio — `stages/s2_verify/render.py`
+- [x] Luminance contrast ratio — `stages/s2_verify/render_engine.py`
 
 ### 6.5 OCR Triggers
-- [x] Scanned page → full page OCR — `stages/s2_verify/ocr.py`
+- [x] Scanned page → full page OCR — `stages/s2_verify/ocr_gate.py`, `stages/s2_verify/ocr.py`
 - [ ] Language detection
 - [ ] OCR confidence threshold
 - [ ] Per-file OCR budget
@@ -117,7 +117,7 @@
 - [x] PaddleOCR — `stages/s2_verify/ocr.py`
 
 ### 6.7 Verdicts
-- [x] CORROBORATED, CORROBORATED_FUZZY, UNCORROBORATED_NOT_VISIBLE, UNCORROBORATED_TEXT_MISMATCH, ICON_GLYPH, OCR_ONLY, TEXT_SOURCE — `stages/s2_verify/verdict.py`
+- [x] CORROBORATED, CORROBORATED_FUZZY, UNCORROBORATED_NOT_VISIBLE, UNCORROBORATED_TEXT_MISMATCH, ICON_GLYPH, OCR_ONLY, TEXT_SOURCE — `stages/s2_verify/verdict_engine.py`
 
 ### 6.8 Hidden-Content Findings and Parse Status
 - [x] Hidden-content findings with severity — `app/schemas.py` (Finding model)
@@ -145,15 +145,15 @@
 
 ### 7.2 Pre-Gate
 - [x] Idempotency key — `app/hash.py` (idem_hash)
-- [ ] Epoch fencing
-- [ ] State watcher
-- [ ] Result cache
+- [x] Epoch fencing — `stages/s3_govern.py` (VersionCheckService)
+- [x] State watcher — `stages/s3_govern.py` (JobOpenCheckService)
+- [x] Result cache — `stages/s3_govern.py` (cache_get)
 
 ### 7.2 Post-Gate
 - [x] Universal injection scan — `stages/s3_govern.py`
 - [x] Suspicion rating → final risk tier — `stages/s3_govern.py`
 - [x] Early stop — `app/pipeline.py`
-- [ ] Near-duplicate check
+- [x] Near-duplicate check — `stages/s3_govern.py` (NearDuplicateService)
 - [x] Audit: GATE_DECISION entries — `app/log.py`
 
 ### 7.3 Universal Injection Scan

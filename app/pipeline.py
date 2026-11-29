@@ -15,8 +15,9 @@ from app.schemas import (
     IntakeOutcome, BlockRecord, SanitizedArtifact, ScanFinding,
 )
 from app.seal import seal_fields
+from app.observability import record_stage
 from stages.s1_intake import intake, Stage1Error
-from stages.s2_verify import verify_pages
+from stages.s2_verify import verify_pages, verify_pages_async
 from stages.s3_govern import govern_pre, govern_post
 from stages.s4_structure import extract_structure, StructureResult
 from stages.s5_normalise import load_taxonomy, normalise_tokens, build_output, write_cache
@@ -79,7 +80,9 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
     }
 
     def record(stage: str, start: float):
-        timings_ms[stage] = round((_now_ms() - start), 2)
+        duration = round((_now_ms() - start), 2)
+        timings_ms[stage] = duration
+        record_stage(stage, "ok", duration)
 
     # ---- Stage 1: Intake ----
     sha256 = original_sha256(file_bytes)
@@ -422,4 +425,141 @@ def run_phase1(file_bytes: bytes, filename: str, upload_id: str) -> Phase1Output
             doc.close()
         except Exception:
             pass
+        return out
+
+
+async def run_phase1_async(file_bytes: bytes, filename: str, upload_id: str, process_pool=None, thread_pool=None) -> Phase1Output:
+    """Async entry: Stage 1 sync, Stage 2 async, Stages 3-5 sync."""
+    timings_ms: dict = {}
+    versions = {"pipeline_version": config.pipeline_version, "rules_version": config.rules_version}
+    def record(stage: str, start: float):
+        duration = round((_now_ms() - start), 2)
+        timings_ms[stage] = duration
+        record_stage(stage, "ok", duration)
+    sha256 = original_sha256(file_bytes)
+    t0 = _now_ms()
+    doc = None
+    try:
+        ctx = intake(file_bytes, filename, upload_id, config)
+        record("stage1_intake", t0)
+        if ctx.outcome == "DUPLICATE":
+            if ctx.cached_output is not None:
+                try: return Phase1Output.model_validate(ctx.cached_output)
+                except Exception: pass
+            out = _failed_output(sha256, "intake: cache_hit_invalid", timings_ms)
+            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+            out.signature = seal_fields(out.report_hash, "", versions)
+            return out
+        if ctx.outcome != "READY" and ctx.outcome != "BLOCKED":
+            out = _failed_output(sha256, f"intake: {ctx.reason}", timings_ms)
+            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+            out.signature = seal_fields(out.report_hash, "", versions)
+            return out
+        doc = ctx.doc
+        sanitized_artifact = ctx.sanitized_artifact
+        if ctx.outcome == "BLOCKED":
+            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=["SCAN_INFECTED"], reasons=[ctx.reason]), versions=versions, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="")
+            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+            out.signature = seal_fields(out.report_hash, "", versions)
+            if doc is not None: doc.close()
+            return out
+        if sanitized_artifact.cdr_applied and sanitized_artifact.sanitized_bytes:
+            try:
+                if doc is not None: doc.close()
+                doc = pymupdf.open(stream=sanitized_artifact.sanitized_bytes, filetype="pdf")
+            except Exception: pass
+    except Exception as exc:
+        record("stage1_intake", t0)
+        out = _failed_output(sha256, f"intake: {exc}", timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
+        return out
+    clean_artifact_sha256 = clean_hash([])
+    if doc is None:
+        clean_text = sanitized_artifact.sanitized_bytes.decode("utf-8", errors="replace") if sanitized_artifact.sanitized_bytes else ""
+        matched: List = []
+        word_id = 0; x = 0.0
+        for wtext in clean_text.split():
+            width = max(len(wtext) * 6.0, 6.0)
+            matched.append(type("WordRecord", (), {"word_id": f"w{word_id}", "page": 1, "bbox": [round(x, 2), 0.0, round(x + width, 2), 12.0], "text": wtext, "source": "text_layer", "visible": True, "flags": [], "size": 12.0, "bold": False, "color": 0, "font": "Helvetica", "classification": "VERIFIED"})())
+            x += width + 6.0; word_id += 1
+        ocr_only: List = []
+        verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
+        block_records = []; parse_status = "PARSED"
+        block_hashes = [block_hash({"block_id": w.word_id, "page": w.page, "bbox": list(w.bbox), "verdict": w.classification or "UNCORROBORATED_NOT_VISIBLE"}) for w in matched]
+        clean_artifact_sha256 = clean_hash(block_hashes) if block_hashes else clean_hash([])
+        record("stage2_verify", t0)
+    else:
+        t0 = _now_ms()
+        try:
+            page_reports, flags, matched, ocr_only, clean_text, verdict, block_records, parse_status, clean_artifact_sha256 = await verify_pages_async(doc, sha256, config, process_pool=process_pool, thread_pool=thread_pool)
+            record("stage2_verify", t0)
+        except Exception as exc:
+            record("stage2_verify", t0)
+            out = _failed_output(sha256, f"verify: {exc}", timings_ms)
+            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+            out.signature = seal_fields(out.report_hash, "", versions)
+            if doc is not None: doc.close()
+            return out
+    try:
+        scan_findings_dicts = [{"rule_id": f.rule_id, "stage": f.stage, "severity": f.severity, "description": f.description, "matched_strings": f.matched_strings} for f in (ctx.scan_findings or [])]
+        t0 = _now_ms()
+        pre_result = govern_pre(upload_id, sha256, config, scan_findings_dicts, version_seq=getattr(ctx, "version_seq", 0))
+        record("stage3_pre_gate", t0)
+        if not pre_result["proceed"]:
+            out = _failed_output(sha256, pre_result["reason"], timings_ms)
+            out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+            out.signature = seal_fields(out.report_hash, "", versions)
+            return out
+    except Exception as exc:
+        record("stage3_pre_gate", t0)
+        out = _failed_output(sha256, f"pre_gate: {exc}", timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
+        return out
+    t0 = _now_ms(); file_state = None
+    try:
+        quarantine_payload = None
+        if verdict.status == "QUARANTINE": quarantine_payload = json_dumps({"flags": flags, "verdict": verdict.model_dump()})
+        post_result = govern_post(upload_id, sha256, verdict, quarantine_payload, scan_findings=[{"rule_id": f.rule_id, "stage": f.stage, "severity": f.severity, "description": f.description, "matched_strings": f.matched_strings} for f in (ctx.scan_findings or [])], cdr_applied=sanitized_artifact.cdr_applied if sanitized_artifact else False)
+        record("stage3_post_gate", t0)
+        if not post_result["proceed"]:
+            file_state = post_result.get("file_state")
+            out = Phase1Output(sections=[], tokens=[], verdict=Verdict(status="QUARANTINE", score=10.0, rules=list(verdict.rules), reasons=[post_result["reason"]]), file_state=file_state, versions={"pipeline_version": config.pipeline_version, "rules_version": config.rules_version}, timings_ms=timings_ms, prev_hash=sha256, report_hash="", signature="")
+            out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"}))
+            _fs = post_result.get("file_state"); fs_hash = state_hash(_fs.model_dump() if _fs else {})
+            out.signature = seal_fields(out.report_hash, fs_hash, versions)
+            if doc is not None: doc.close()
+            return out
+        file_state = post_result.get("file_state")
+    except Exception as exc:
+        record("stage3_post_gate", t0)
+        out = _failed_output(sha256, f"post_gate: {exc}", timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
+        return out
+    t0 = _now_ms(); structure_result: Optional[StructureResult] = None
+    try:
+        structure_result = extract_structure(clean_text, matched + ocr_only, track=ctx.track, uploaded_at=ctx.uploaded_at)
+        record("stage4_structure", t0)
+    except Exception:
+        record("stage4_structure", t0)
+        structure_result = StructureResult(sections=[], fields=[], track=ctx.track)
+    sections = structure_result.sections if structure_result else []
+    fields = structure_result.fields if structure_result else []
+    t0 = _now_ms()
+    try:
+        taxonomy = load_taxonomy()
+        skills = normalise_tokens(matched + ocr_only, taxonomy)
+        record("stage5_normalise", t0)
+        output = build_output(sections=sections, tokens=_word_records(matched + ocr_only), verdict=verdict, file_state=file_state, versions=versions, timings_ms=timings_ms, prev_hash=sha256, structure_result=structure_result, clean_artifact_sha256=clean_artifact_sha256, raw_sha256=sha256, sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None)
+        try: write_cache(sha256, output)
+        except Exception: pass
+        if doc is not None: doc.close()
+        return output
+    except Exception as exc:
+        record("stage5_normalise", t0)
+        out = _failed_output(sha256, f"normalise: {exc}", timings_ms)
+        out.report_hash = hashlib.sha256(json_dumps(out.model_dump()).encode()).hexdigest()
+        out.signature = seal_fields(out.report_hash, "", versions)
         return out

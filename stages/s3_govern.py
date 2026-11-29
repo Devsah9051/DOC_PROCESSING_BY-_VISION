@@ -9,6 +9,9 @@ from app.log import append_log
 from app.schemas import (
     Verdict, FileState, Finding,
 )
+from stages.s3_govern_services import (
+    get_version_service, get_job_service, get_near_dup_service,
+)
 
 # --- Section 7.4: Suspicion rating weights ---
 # Weights keyed by severity (policy values).
@@ -57,7 +60,7 @@ def compute_suspicion(findings: list[Finding]) -> tuple[float, str, list[str]]:
     return total, tier, rule_ids
 
 
-def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None = None) -> dict:
+def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None = None, version_seq: int = 0) -> dict:
     """Stage 3 pre-gate (Section 7.2).
 
     Runs before any parsing. Decides whether this version should continue.
@@ -100,9 +103,24 @@ def govern_pre(upload_id: str, sha256: str, config, scan_findings: list | None =
         })
         return {"proceed": True, "reason": "pre_gate_review", "review_findings": review_findings}
 
-    # Epoch fencing / state watcher (stubs - wire to external services per spec)
-    # version_seq fencing: if newer version accepted, older → SUPERSEDED
-    # state watcher: JOB_CLOSED / APPLICATION_WITHDRAWN → ARCHIVED_INACTIVE
+    # Epoch fencing (Section 7.2): reject older versions
+    version_service = get_version_service(config)
+    if not version_service.is_latest_version(sha256, version_seq):
+        append_log("GATE_DECISION", {
+            "upload_id": upload_id, "sha256": sha256,
+            "decision": "SUPERSEDED", "idem_key": idem_key,
+        })
+        return {"proceed": False, "reason": "superseded_by_newer_version"}
+
+    # State watcher (Section 7.2): JOB_CLOSED / APPLICATION_WITHDRAWN -> ARCHIVED_INACTIVE
+    job_service = get_job_service(config)
+    job_open, job_reason = job_service.is_job_open(upload_id)
+    if not job_open:
+        append_log("GATE_DECISION", {
+            "upload_id": upload_id, "sha256": sha256,
+            "decision": "ARCHIVED_INACTIVE", "reason": job_reason, "idem_key": idem_key,
+        })
+        return {"proceed": False, "reason": f"archived_inactive: {job_reason}"}
 
     append_log("GATE_DECISION", {
         "upload_id": upload_id,
@@ -180,6 +198,17 @@ def govern_post(
     )
 
     fs_hash = state_hash(file_state.model_dump())
+
+    # Near-duplicate check (Section 7.2 Post-Gate)
+    near_dup_service = get_near_dup_service(config)
+    is_dup, dup_reason = near_dup_service.is_near_duplicate(sha256, "")
+    if is_dup:
+        findings.append(Finding(
+            rule_id="NEAR_DUPLICATE",
+            evidence=dup_reason or "near-duplicate of recent submission",
+            severity="Low",
+        ))
+        total, tier, rule_ids = compute_suspicion(findings)
 
     # Early stop: QUARANTINE does not go to Stage 4 (Section 7.2)
     proceed = tier != "QUARANTINE"
