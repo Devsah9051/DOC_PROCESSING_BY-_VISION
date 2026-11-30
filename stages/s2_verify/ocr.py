@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -10,6 +11,11 @@ from rapidfuzz import fuzz
 
 from app.config import config
 from app.db import pool  # noqa: F401  (ensures db importable; pool used by app)
+
+# PaddleX 3.x probes the model hosters over the network on every import unless
+# told not to: slow start-up and a failure mode on air-gapped hosts (ADR-046).
+# Models are loaded from the local cache (~/.paddlex/official_models).
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
 
 
 class OcrUnavailable(Exception):
@@ -274,9 +280,15 @@ def ocr_image(image_rgb: np.ndarray) -> List[tuple]:
     Raises OcrUnavailable if the OCR engine cannot be initialised or fails.
     Never silently returns [] on engine error.
     """
-    try:
-        ocr = _get_ocr()
-        res = invoke_ocr(ocr, image_rgb)
+    # ADR-046: through the shared OCRService (one model copy, its executor,
+    # timeout and circuit breaker). The second-look path used a separate
+    # module-level PaddleOCR instance with no timeout and no breaker.
+    from stages.s2_verify.ocr_service import get_ocr_service
+    svc = get_ocr_service()
+    if hasattr(svc, "ocr_raw"):
+        return svc.ocr_raw(image_rgb)
+    try:  # a service without ocr_raw (test doubles): legacy direct call
+        res = invoke_ocr(_get_ocr(), image_rgb)
     except Exception as e:
         raise OcrUnavailable(f"OCR engine unavailable: {e}")
     return parse_ocr_output(res)

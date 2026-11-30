@@ -15,6 +15,7 @@ DOMAIN_TAGS = {
     "log": "egca/log/v1",
     "idem": "egca/idem/v1",
     "parser": "egca/parser/v1",
+    "security": "egca/security/v1",
 }
 
 
@@ -72,6 +73,24 @@ def _taxonomy_version_safe() -> str:
         return ""
 
 
+def _security_policy_hash(cfg) -> str:
+    try:
+        from app.scanner import YARA_RULES
+        from stages.s2_verify.rules_engine import RULES
+        rules = {k: list(v) for k, v in sorted(RULES.items())}
+    except Exception:
+        YARA_RULES, rules = "", {}
+    return domain_hash("security", {
+        "scan_enabled": bool(getattr(cfg, "scan_enabled", True)),
+        "injection": getattr(cfg, "injection", {}) or {},
+        "limits": {k: getattr(cfg, k, None) for k in (
+            "max_pages", "max_pixels", "max_pdf_objects", "max_file_size", "max_zip_entries",
+            "max_compression_ratio", "tiny_font_max_pt", "contrast_min")},
+        "yara": hashlib.sha256(YARA_RULES.encode()).hexdigest() if YARA_RULES else "",
+        "rules": rules,
+    })
+
+
 def parser_build_id(cfg) -> str:
     """Domain hash of every config value that affects parsing output (P1-9).
 
@@ -95,6 +114,9 @@ def parser_build_id(cfg) -> str:
             "verdict_feed": bool(getattr(cfg, "structure_flags_feed_verdict", False)),
         },
         "taxonomy": _taxonomy_version_safe(),
+        # ADR-046: the cache is read BEFORE scanning, so a result cached under a
+        # weaker security policy must never be served under a stronger one
+        "security": _security_policy_hash(cfg),
         "normalise": {
             "jd": bool(getattr(cfg, "normalise_jd_enabled", False)),
             "negative_pairs": sorted([sorted(p) for p in (getattr(cfg, "negative_pairs", []) or [])]),

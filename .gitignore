@@ -52,3 +52,9 @@ testinggggggg*.zip
 
 # scripts/dev.sh logs and pids
 .dev/
+.csv_suite/
+resume_test_results/
+archive/
+resume_data.csv
+tmp_resume_stage/
+.attack_pdfs/

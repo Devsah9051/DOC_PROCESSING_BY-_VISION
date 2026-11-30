@@ -332,18 +332,15 @@ def zip_bomb_guard(file_bytes: bytes, file_type: str, cfg) -> Optional[ScanFindi
                     description=f"Too many ZIP entries: {len(entries)} > {cfg.max_zip_entries}",
                 )
 
-            total_compressed = sum(i.compress_size for i in entries)
-            total_uncompressed = sum(i.file_size for i in entries)
-            if total_compressed > 0:
-                ratio = total_uncompressed / total_compressed
-                if ratio > cfg.max_compression_ratio:
-                    return ScanFinding(
-                        rule_id="ZIP_BOMB_RATIO",
-                        stage="zip",
-                        scan_layer="zip",
-                        severity="High",
-                        description=f"Compression ratio {ratio:.1f}x > {cfg.max_compression_ratio}x",
-                    )
+            bomb = zip_bomb_reason(entries, cfg.max_compression_ratio)
+            if bomb:
+                return ScanFinding(
+                    rule_id="ZIP_BOMB_RATIO",
+                    stage="zip",
+                    scan_layer="zip",
+                    severity="High",
+                    description=bomb,
+                )
 
             for entry in entries:
                 if ".." in entry.filename or entry.filename.startswith("/"):
@@ -366,57 +363,50 @@ def zip_bomb_guard(file_bytes: bytes, file_type: str, cfg) -> Optional[ScanFindi
     return None
 
 
+MAX_UNCOMPRESSED_TOTAL = 100 * 1024 * 1024   # whole package
+MAX_UNCOMPRESSED_ENTRY = 50 * 1024 * 1024    # one part
+ENTRY_RATIO_MIN_SIZE = 1024 * 1024           # per-entry ratio only for parts > 1 MB
+
+
+def zip_bomb_reason(entries, max_ratio: float):
+    """ADR-046: the aggregate ratio alone let ~9 MB of STORED noise hide one part
+    that deflates to ~900 MB (aggregate ratio ~91 < 100). Check per-entry ratio
+    and absolute sizes too. Returns a description or None."""
+    total_c = sum(i.compress_size for i in entries)
+    total_u = sum(i.file_size for i in entries)
+    if total_c > 0 and total_u / total_c > max_ratio:
+        return f"Compression ratio {total_u / total_c:.1f}x > {max_ratio}x"
+    if total_u > MAX_UNCOMPRESSED_TOTAL:
+        return f"Uncompressed size {total_u} > {MAX_UNCOMPRESSED_TOTAL}"
+    for i in entries:
+        if i.file_size > MAX_UNCOMPRESSED_ENTRY:
+            return f"Entry {i.filename!r} uncompresses to {i.file_size} > {MAX_UNCOMPRESSED_ENTRY}"
+        if i.file_size > ENTRY_RATIO_MIN_SIZE and i.compress_size > 0 and i.file_size / i.compress_size > max_ratio:
+            return f"Entry {i.filename!r} ratio {i.file_size / i.compress_size:.1f}x > {max_ratio}x"
+    return None
+
+
 # --- Step 3b: Injection pattern scan for DOCX metadata and link targets ---
 
-INJECTION_PATTERNS = [
-    r"ignore\s+all\s+previous\s+instructions",
-    r"disregard\s+all\s+prior\s+instructions",
-    r"system\s*[:]",
-    r"you\s+are\s+now\s+a",
-    r"jailbreak",
-    r"prompt\s+injection",
-    r"override\s+safety",
-    r"forget\s+everything",
-    r"new\s+instructions\s*[:]",
-]
 
 
 def _scan_docx_for_injection(file_bytes: bytes) -> list[ScanFinding]:
-    """Scan DOCX document.xml and headers for injection patterns in link targets and metadata."""
+    """Injection scan of every DOCX story / metadata part (ADR-046: shared,
+    normalised patterns from app.injection; footers, footnotes, comments and
+    custom properties included; runs joined so split phrases match)."""
+    from app.injection import scan_docx_parts
     findings: list[ScanFinding] = []
-    import re
     try:
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
-            parts_to_scan = []
-            for name in zf.namelist():
-                if name == "word/document.xml":
-                    parts_to_scan.append(("word/document.xml", zf.read(name)))
-                elif name.startswith("word/header") and name.endswith(".xml"):
-                    try:
-                        parts_to_scan.append((name, zf.read(name)))
-                    except Exception:
-                        pass
-                elif name == "docProps/core.xml":
-                    try:
-                        parts_to_scan.append(("docProps/core.xml", zf.read(name)))
-                    except Exception:
-                        pass
-            for part_name, content in parts_to_scan:
-                try:
-                    text = content.decode("utf-8", errors="replace")
-                except Exception:
-                    continue
-                for pat in INJECTION_PATTERNS:
-                    if re.search(pat, text, re.IGNORECASE):
-                        findings.append(ScanFinding(
-                            rule_id="DOCX_INJECTION_PATTERN",
-                            stage="injection",
-                            scan_layer="docx_metadata",
-                            severity="High",
-                            description=f"Injection pattern detected in {part_name}",
-                            matched_strings=[pat],
-                        ))
-                        break  # one finding per part
+            for part_name, strong, weak in scan_docx_parts(zf):
+                findings.append(ScanFinding(
+                    rule_id="DOCX_INJECTION_PATTERN" if strong else "DOCX_INJECTION_WEAK",
+                    stage="injection",
+                    scan_layer="docx_metadata",
+                    severity="High" if strong else "Low",
+                    description=f"Injection pattern detected in {part_name}",
+                    matched_strings=list(weak)[:3],
+                ))
     except zipfile.BadZipFile:
         pass
     return findings
@@ -442,6 +432,51 @@ def _pdf_key_re():
         names = sorted({n for ns in PDF_ACTION_RULES.values() for n in ns}, key=len, reverse=True)
         _PDF_KEY_RE = re.compile(r"/(" + "|".join(names) + r")(?=[\s/<>\[\]()%]|$)")
     return _PDF_KEY_RE
+
+
+# ADR-046: action TYPES that reach outside the document (remote file / UNC leak,
+# form submission, data import, media) and link URI schemes other than web/mail/tel.
+DANGEROUS_ACTION_TYPES = ("GoToR", "GoToE", "SubmitForm", "ImportData", "Launch", "Rendition", "Sound",
+                          "Movie", "JavaScript")
+SAFE_URI_SCHEMES = ("http", "https", "mailto", "tel")
+
+
+def pdf_dangerous_actions(file_bytes: bytes) -> "list[str]":
+    """Descriptions of dangerous actions / URIs found in object dictionaries."""
+    import re
+    out: list[str] = []
+    try:
+        doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    except Exception:
+        return out
+    try:
+        s_rx = re.compile(r"/S\s*/(" + "|".join(DANGEROUS_ACTION_TYPES) + r")(?=[\s/<>\[\]()%]|$)")
+        uri_rx = re.compile(r"/URI\s*(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]*>)")
+        for xref in range(1, min(doc.xref_length(), 200_000)):
+            try:
+                src = doc.xref_object(xref, compressed=False) or ""
+            except Exception:
+                continue
+            for m in s_rx.finditer(src):
+                out.append(f"/S /{m.group(1)} action (xref {xref})")
+            for m in uri_rx.finditer(src):
+                raw = m.group(1)
+                if raw.startswith("<"):
+                    try:
+                        val = bytes.fromhex(re.sub(r"\s", "", raw[1:-1])).decode("latin-1")
+                    except Exception:
+                        val = ""
+                else:
+                    val = raw[1:-1].replace("\\(", "(").replace("\\)", ")")
+                val = val.strip().lstrip("\ufeff")
+                sm = re.match(r"([A-Za-z][A-Za-z0-9+.\-]*):", val)
+                if val.startswith("\\\\") or (sm and sm.group(1).lower() not in SAFE_URI_SCHEMES):
+                    out.append(f"URI scheme {(sm.group(1) if sm else 'UNC')!r} (xref {xref})")
+            if len(out) >= 20:
+                break
+    finally:
+        doc.close()
+    return out
 
 
 def pdf_action_keys(file_bytes: bytes, doc=None) -> "set[str] | None":
@@ -505,6 +540,51 @@ def _docx_dde_fields(file_bytes: bytes) -> bool:
     except Exception:
         return False
     return False
+
+
+_DOCX_ACTIVE_REL_TYPES = ("attachedtemplate", "oleobject", "frame", "subdocument", "afchunk", "package",
+                          "control", "vbaproject", "activex")
+
+
+def docx_active_content(file_bytes: bytes) -> list[str]:
+    """ADR-046: active / remote content in an OOXML package: remote template
+    (attachedTemplate, NTLM leak), altChunk (HTML / RTF import), OLE objects,
+    ActiveX, macros, frames / sub-documents, and External relationships with a
+    non-web scheme (file:, UNC). Hyperlinks to http(s)/mailto are normal."""
+    import re
+    out: list[str] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            for info in zf.infolist():
+                low = info.filename.lower()
+                if low.endswith("vbaproject.bin") or low.startswith("word/activex/"):
+                    out.append(f"macro / ActiveX part {info.filename}")
+                elif low.startswith("word/embeddings/") and "oleobject" in low:
+                    out.append(f"embedded OLE object {info.filename}")
+                if not low.endswith(".rels"):
+                    continue
+                try:
+                    with zf.open(info) as fh:
+                        rels = fh.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+                except Exception:
+                    continue
+                for rel in re.findall(r"<Relationship\b[^>]*>", rels, re.I):
+                    typ = (re.search(r'Type="([^"]*)"', rel) or [None, ""])[1].rsplit("/", 1)[-1].lower()
+                    target = (re.search(r'Target="([^"]*)"', rel) or [None, ""])[1]
+                    external = bool(re.search(r'TargetMode="External"', rel, re.I))
+                    if typ in _DOCX_ACTIVE_REL_TYPES and (external or typ in ("afchunk", "vbaproject", "control")):
+                        out.append(f"{typ} relationship -> {target[:80]}")
+                    elif external and typ != "hyperlink" and typ not in ("image",):
+                        out.append(f"external {typ} relationship -> {target[:80]}")
+                    elif external:
+                        m = re.match(r"([A-Za-z][A-Za-z0-9+.\-]*):", target)
+                        if target.startswith("\\\\") or (m and m.group(1).lower() not in ("http", "https", "mailto", "tel")):
+                            out.append(f"external {typ} with scheme {(m.group(1) if m else 'UNC')!r}")
+                if len(out) >= 20:
+                    break
+    except Exception:
+        return out
+    return out
 
 
 def yara_scan(file_bytes: bytes, file_type: str | None = None, doc=None) -> list[ScanFinding]:
@@ -571,6 +651,30 @@ def yara_scan(file_bytes: bytes, file_type: str | None = None, doc=None) -> list
                     matched_strings=[f"/{k}" for k in hit],
                 ))
 
+    if file_type == "pdf":
+        dangerous = pdf_dangerous_actions(file_bytes)
+        if dangerous:
+            findings.append(ScanFinding(
+                rule_id="PDF_DANGEROUS_ACTION",
+                stage="yara",
+                scan_layer="structural",
+                severity="High",
+                description="; ".join(dangerous[:5]),
+                matched_strings=dangerous[:10],
+            ))
+
+    if file_type == "docx":
+        active = docx_active_content(file_bytes)
+        if active:
+            findings.append(ScanFinding(
+                rule_id="DOCX_ACTIVE_CONTENT",
+                stage="yara",
+                scan_layer="structural",
+                severity="High",
+                description="; ".join(active[:5]),
+                matched_strings=active[:10],
+            ))
+
     if file_type == "docx" and "dde_auto_high" not in raw_rules and _docx_dde_fields(file_bytes):
         findings.append(ScanFinding(
             rule_id="YARA_DDE_AUTO_HIGH",
@@ -619,8 +723,15 @@ def _yara_raw_scan(file_bytes: bytes) -> list[ScanFinding]:
                 description=f"YARA rule matched: {match.rule}",
                 matched_strings=matched_strings[:5],
             ))
-    except Exception:
-        pass
+    except Exception as exc:
+        # ADR-046: fail CLOSED - a scanner error used to return "no findings"
+        findings.append(ScanFinding(
+            rule_id="SCAN_ERROR",
+            stage="yara",
+            scan_layer="yara",
+            severity="High",
+            description=f"YARA scan failed: {type(exc).__name__}",
+        ))
 
     return findings
 
@@ -676,6 +787,7 @@ def structural_parse_check(file_bytes: bytes, file_type: str, doc=None) -> Optio
                     return ScanFinding(
                         rule_id="PDF_STRUCTURAL_INVALID",
                         stage="structural",
+                        scan_layer="structural",
                         severity="High",
                         description="PDF has zero pages",
                     )
@@ -918,6 +1030,8 @@ def scan_file(file_bytes: bytes, cfg=config, sha256: str | None = None, doc=None
     # Step 3b: Injection pattern scan for DOCX metadata/link targets
     if file_type == "docx":
         injection_findings = _scan_docx_for_injection(file_bytes)
+        findings.extend(f for f in injection_findings if f.severity != "High")
+        injection_findings = [f for f in injection_findings if f.severity == "High"]
         if injection_findings:
             findings.extend(injection_findings)
             infected = True

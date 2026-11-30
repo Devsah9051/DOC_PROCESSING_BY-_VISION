@@ -397,6 +397,11 @@ def compute_verdict(
 
     # Count flags per rule_id (after aggregation)
     rule_counts = Counter(flag[0] for flag in flags)
+    # ADR-046: weak injection hits were computed and then ignored (weak_score was
+    # never used). Each distinct weak pattern now adds the INJECTION_WEAK weight.
+    if weak_score and weak_score > 0:
+        flags = list(flags) + [("INJECTION_WEAK", f"{int(weak_score)} weak injection pattern(s)", "low", None)]
+        rule_counts["INJECTION_WEAK"] = 1
 
     # Compute weighted score: weight per rule family (not per occurrence)
     # The cap in RULES limits flag emission; weight is the family's total contribution
@@ -406,6 +411,8 @@ def compute_verdict(
             w = float(rule_entry[1])
         else:
             w = float(weights.get(rule_id, weights.get(rule_id.lower(), 1.0)))
+        if rule_id == "INJECTION_WEAK":
+            w *= min(3.0, float(weak_score or 1.0))
         score += w
         # Only add unique rule_ids to rules list
         if rule_id not in rules:
@@ -418,6 +425,11 @@ def compute_verdict(
                 page = flag[3] if len(flag) > 3 else None
                 severity_raw = flag[2] if len(flag) > 2 else "Medium"
                 severity = severity_raw.capitalize() if severity_raw else "Medium"
+                # ADR-046: the registry is the single source of a rule's severity
+                # (Stage 3 re-scores findings by severity; an emitter saying
+                # "medium" for a Low rule pushed clean CVs to REVIEW there)
+                if rule_entry:
+                    severity = rule_entry[0]
                 evidence = flag[1] if len(flag) > 1 else ""
                 findings.append(Finding(rule_id=rule_id, evidence=evidence, severity=severity, page=page))
                 break
@@ -463,13 +475,25 @@ def compute_verdict(
     return Verdict(status=status, score=round(score, 2), rules=rules, reasons=reasons, findings=findings)
 
 
+UNREADABLE_PT = 3.0
+
+
+def is_unreadable(w) -> bool:
+    """ADR-046: words no reader can see even though they are 'visible' pixels:
+    squeezed glyphs (COMPRESSED_TEXT) or a font under 3 pt. They raise findings
+    and never reach clean_text / Stages 4-5."""
+    flags = getattr(w, "flags", None) or []
+    size = getattr(w, "size", None)
+    return "COMPRESSED_TEXT" in flags or (size is not None and 0 < float(size) < UNREADABLE_PT)
+
+
 def build_clean_text(matched: List[MatchedWord], ocr_only: List[OcrBox]) -> str:
     """3.11 clean_text = VERIFIED + CORROBORATED_RENDER + OCR_ONLY words in reading order.
     Sort blocks, split columns by x-gap.
     Excludes MISMATCH, TEXT_ONLY, NOT_VISIBLE (raise findings via excluded_findings)."""
     words = []
     for w in matched:
-        if w.classification in (VERIFIED, CORROBORATED_RENDER) and w.visible:
+        if w.classification in (VERIFIED, CORROBORATED_RENDER) and w.visible and not is_unreadable(w):
             words.append(w)
     for ob in ocr_only:
         words.append(

@@ -105,12 +105,16 @@ def _ocr_box_to_word(ob, used_ids: set) -> DownstreamWord:
     )
 
 
+from stages.s2_verify.verdict_engine import is_unreadable  # noqa: E402
+
+
 def _clean_words(matched, ocr_only) -> list:
     """P0-2: only the words that make up clean_text go to Stages 4/5."""
     out = [
         w for w in matched
         if getattr(w, "classification", None) in CLEAN_CLASSIFICATIONS
         and bool(getattr(w, "visible", True))
+        and not is_unreadable(w)
     ]
     used_ids = {w.word_id for w in out}
     for ob in ocr_only or []:
@@ -272,10 +276,9 @@ def _finish_batch(batch, out: Phase1Output, sha256: str) -> Phase1Output:
         flush_batch(batch)
         return out
     except Exception as exc:
-        try:
-            return _sealed_failed(sha256, f"audit_log_unavailable: {exc}", dict(out.timings_ms or {}), dict(out.versions))
-        except Exception:
-            return out
+        # ADR-046: fail CLOSED. If even the FAILED output cannot be sealed, the
+        # original (possibly CLEAN) result must not be returned unaudited.
+        return _sealed_failed(sha256, f"audit_log_unavailable: {exc}", dict(out.timings_ms or {}), dict(out.versions))
 
 
 def _audit(upload_id: str, sha256: str, tier: str, rules: list, out: Phase1Output) -> None:
@@ -712,7 +715,9 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
     except Exception as exc:
         record("stage4_structure", t0)
         _log_db_error("stage4_structure", exc)
-        structure_result = StructureResult(sections=[], fields=[], date_intervals=[], labels=[], rule_flags=[],
+        # ADR-046: a Stage 4 crash is recorded, never just "no sections"
+        structure_result = StructureResult(sections=[], fields=[], date_intervals=[], labels=[],
+                                           rule_flags=["STRUCTURE_FAILED"],
                                            manipulation_flags=[], conservation_ledger=[], record_root="",
                                            pii_ref="", track=ctx.track, lines=[], proposer=None, content_tree=None)
 

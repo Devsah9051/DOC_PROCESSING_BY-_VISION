@@ -42,11 +42,33 @@ UNIT_PATTERNS = [
 ]
 
 
+_TAX_CACHE: dict = {}
+
+
+def _cached(kind: str, path: Path, build):
+    """(path, mtime, size)-keyed cache: the 2.x taxonomy is ~360 skills and
+    yaml.safe_load of it costs ~0.2 s; it was parsed 4-5 times per upload."""
+    try:
+        st = path.stat()
+        key = (kind, str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return build()
+    if key not in _TAX_CACHE:
+        if len(_TAX_CACHE) > 16:
+            _TAX_CACHE.clear()
+        _TAX_CACHE[key] = build()
+    return _TAX_CACHE[key]
+
+
 def taxonomy_version(path: Path = None) -> str:
     """Independent taxonomy version (ADR-040): the `version:` key of
     config/taxonomy.yaml, else the first 12 hex of the file's sha256."""
-    import hashlib
     path = path or TAXONOMY_PATH
+    return _cached("version", path, lambda: _taxonomy_version_uncached(path))
+
+
+def _taxonomy_version_uncached(path: Path) -> str:
+    import hashlib
     raw = path.read_bytes()
     try:
         data = yaml.safe_load(raw) or {}
@@ -80,8 +102,11 @@ def raw_roles(structure_result) -> List[dict]:
 
 
 def load_taxonomy() -> dict:
-    with open(TAXONOMY_PATH, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f).get("skills", {})
+    def _load():
+        with open(TAXONOMY_PATH, "r", encoding="utf-8") as f:
+            return yaml.safe_load(f).get("skills", {})
+    # callers only read it; a shared dict also keeps the _canonicalize index warm
+    return _cached("skills", TAXONOMY_PATH, _load)
 
 
 def _build_negative_pair_set(negative_pairs: list) -> set:
@@ -96,28 +121,47 @@ def _is_negative_pair(canon_a: str, canon_b: str, neg_pairs: set) -> bool:
     return frozenset((canon_a.lower(), canon_b.lower())) in neg_pairs
 
 
+_TAX_INDEX: dict = {}
+FUZZY_MIN_LEN = 4   # ADR-046: fuzzy matching of 1-3 char tokens is noise ("C#" ~ "c", "AR" ~ "r")
+
+
+def _taxonomy_index(taxonomy: dict):
+    """(exact alias -> canonical, [(alias, canonical)]) built once per taxonomy."""
+    key = id(taxonomy)
+    hit = _TAX_INDEX.get(key)
+    if hit is not None and hit[0] is taxonomy:
+        return hit[1], hit[2]
+    exact: dict = {}
+    pairs: list = []
+    for canon, info in taxonomy.items():
+        for cand in [canon] + list((info or {}).get("aliases", []) or []):
+            cl = str(cand).lower()
+            exact.setdefault(cl, canon)
+            pairs.append((cl, canon))
+    _TAX_INDEX.clear()
+    _TAX_INDEX[key] = (taxonomy, exact, pairs)
+    return exact, pairs
+
+
 def _canonicalize(text: str, taxonomy: dict, fuzzy_threshold: int) -> tuple:
-    tl = text.lower()
-    # Exact match on canonical or alias
-    for canon, info in taxonomy.items():
-        if tl == canon.lower():
-            return canon, 1.0, PROV_STATED
-        for alias in info.get("aliases", []):
-            if tl == alias.lower():
-                return canon, 1.0, PROV_STATED
-    # Fuzzy match
-    best_canon = None
-    best_score = 0.0
-    for canon, info in taxonomy.items():
-        candidates = [canon] + info.get("aliases", [])
-        for cand in candidates:
-            s = fuzz.ratio(tl, cand.lower())
-            if s > best_score:
-                best_score = s
-                best_canon = canon
-    if best_canon and best_score >= fuzzy_threshold:
-        return best_canon, best_score / 100.0, PROV_NORMALIZED
-    return text, best_score / 100.0, PROV_INFERRED
+    import re as _re
+    tl = _re.sub(r"\s+", " ", text.strip().lower())
+    exact, pairs = _taxonomy_index(taxonomy)
+    # Exact match on canonical or alias (O(1); was a linear scan per token)
+    canon = exact.get(tl) or exact.get(tl.strip(".,;:()"))
+    if canon:
+        return canon, 1.0, PROV_STATED
+    if len(tl) < FUZZY_MIN_LEN or not pairs:
+        return text, 0.0, PROV_INFERRED
+    from rapidfuzz import process
+    best = process.extractOne(tl, [p[0] for p in pairs], scorer=fuzz.ratio)
+    if best is None:
+        return text, 0.0, PROV_INFERRED
+    alias, score, idx = best
+    best_canon = pairs[idx][1]
+    if score >= fuzzy_threshold:
+        return best_canon, score / 100.0, PROV_NORMALIZED
+    return text, score / 100.0, PROV_INFERRED
 
 
 def _normalise_value(text: str) -> Optional[dict]:
@@ -236,6 +280,22 @@ def _norm_word(t: str) -> str:
     return t.strip().strip(_PUNCT).lower()
 
 
+_FALLBACK_STOP = frozenset("""
+office content research training sales quality production inspection administration admin administrative
+communication leadership teamwork creativity organization organizational flexibility innovation strategy strategic
+operations finance financial financials accounting accounts budget budgets budgeting reporting reports filing
+documentation testing coaching mentor mentoring teaching instruction supervision supervisor supervising
+maintenance repairs repair repairing safety scheduling logistics distribution transportation freight shipping
+receiving inventory purchasing buying sourcing marketing advertising retail selling consulting consultancy pricing
+negotiation negotiating cloud network server servers database databases analytics visualization statistics
+regression programming coding embedded electrical mechanical electronics construction automation calibration
+estimation estimating lab laboratory billing billings invoices claims audit audits taxes payroll benefits
+compensation recruiting hiring staffing personnel insurance credit banking investment investments compliance
+written verbal presentations presenting english spanish french german hindi arabic chinese bangla mandarin bengali
+forecasting dashboards dashboarding events branding costing drafting closing year-end month-end
+""".split())
+
+
 def skill_candidates(structure_result, words, taxonomy: dict) -> List[SkillCandidate]:
     """P0-6b: skills come from the skills section / content tree (plus
     experience/project technologies), not from every word of the document.
@@ -290,11 +350,15 @@ def skill_candidates(structure_result, words, taxonomy: dict) -> List[SkillCandi
             out.append(SkillCandidate(ph, ids))
         return out
 
-    # Fallback: exact dictionary hits only (no fuzzy noise from prose words)
+    # Fallback: exact dictionary hits only (no fuzzy noise from prose words).
+    # ADR-046: never 1-2 letter aliases or everyday words ("go", "office",
+    # "content", "sales", "training" ...) - every word of the document is tried.
     vocab = set()
     for canon, info in taxonomy.items():
-        vocab.add(canon.lower())
-        vocab.update(a.lower() for a in info.get("aliases", []))
+        for a in [canon] + list(info.get("aliases", []) or []):
+            al = a.lower()
+            if len(al) >= 3 and " " not in al and al not in _FALLBACK_STOP:
+                vocab.add(al)
     return [
         SkillCandidate(_norm_word(w.text), [w.word_id])
         for w in (words or [])

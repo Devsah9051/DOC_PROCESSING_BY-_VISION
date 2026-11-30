@@ -37,7 +37,16 @@ from rapidfuzz import fuzz
 from stages.s2_verify.ocr import OcrBox, OcrUnavailable, _scale
 
 # word flags that are evidence only (never a reason to spend recognition)
-INFORMATIONAL_FLAGS = {"ICON_GLYPH", "COVERED_BY_SHAPE_INFO", "OCR_UNAVAILABLE", "NOT_VISIBLE_UNCONFIRMED"}
+def _informational_flags() -> set:
+    """Weight-0 evidence never selects a line for recognition (ADR-046: derived
+    from the RULES registry, so new informational rules such as
+    FORMAT_CHAR_ARTEFACT do not send every wkhtmltopdf line to W3)."""
+    from stages.s2_verify.rules_engine import RULES
+    return {"ICON_GLYPH", "COVERED_BY_SHAPE_INFO", "OCR_UNAVAILABLE", "NOT_VISIBLE_UNCONFIRMED"} | {
+        k for k, v in RULES.items() if v[0] == "Informational" or float(v[1]) == 0.0}
+
+
+INFORMATIONAL_FLAGS = _informational_flags()
 MAX_ORPHAN_CROPS = 20
 
 
@@ -130,6 +139,26 @@ def _owner_line(box, line_rects: List[list]):
     return best
 
 
+SAMPLE_WINDOW_PT = 150.0
+
+
+def _sample_window(words: List[dict], sha256: str, pno: int, line_idx: int) -> List[dict]:
+    """Deterministic (sha-keyed) run of consecutive words, <= SAMPLE_WINDOW_PT wide."""
+    if not words:
+        return words
+    if words[-1]["bbox"][2] - words[0]["bbox"][0] <= SAMPLE_WINDOW_PT:
+        return words
+    starts = [j for j in range(len(words))]
+    key = int(hashlib.sha256(f"{sha256}:{pno}:{line_idx}:win".encode()).hexdigest(), 16)
+    j0 = starts[key % len(starts)]
+    win = [words[j0]]
+    for w in words[j0 + 1:]:
+        if w["bbox"][2] - win[0]["bbox"][0] > SAMPLE_WINDOW_PT:
+            break
+        win.append(w)
+    return win
+
+
 def _sample(sha256: str, pno: int, n_lines: int, k: int) -> Set[int]:
     if k <= 0 or n_lines == 0:
         return set()
@@ -145,10 +174,28 @@ def _reads_word(word_text: str, rec_text: str, threshold: float) -> bool:
     rt = _cmp(rec_text)
     if not rt:
         return False
-    if len(wt) >= 2 and wt in rt:
-        return True
-    toks = [_cmp(t) for t in rec_text.split()]
-    return any(t and fuzz.ratio(wt, t) >= threshold for t in toks)
+    # ADR-046: WHOLE tokens only. A substring test marked hidden white "Java",
+    # "Go", "AI" as visible because the visible part of the line said
+    # "JavaScript", "Golang", "Airflow".
+    import re as _re
+    toks = [_cmp(t) for t in _re.split(r"[\s/|,;:()\[\]]+", rec_text)]
+    return any(t and (t == wt or (len(wt) >= 4 and fuzz.ratio(wt, t) >= threshold)) for t in toks)
+
+
+# a word drawn at (near) background colour or (near) zero opacity is hidden even
+# when OCR manages to read the faint pixels (#F7F7F7 on white has ratio ~1.07)
+CONFIRM_MIN_CONTRAST = 1.25
+CONFIRM_MIN_ALPHA = 0.1
+
+
+def _may_confirm(w: dict) -> bool:
+    cr = w.get("contrast_ratio")
+    alpha = w.get("alpha")
+    if cr is not None and float(cr) < CONFIRM_MIN_CONTRAST:
+        return False
+    if alpha is not None and float(alpha) < CONFIRM_MIN_ALPHA:
+        return False
+    return True
 
 
 def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256: str, cfg,
@@ -180,12 +227,22 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
         sample = _sample(sha256, pno, len(lines), k)
         selected: List[tuple] = []  # (rect, line_words or None)
         for i, ln in enumerate(lines):
+            if any(w.get("overflow_dup") for w in ln):
+                continue   # half-drawn page-break line, repeated on the next page (ADR-046)
             text_words_ln = [w for w in ln if not w.get("icon_glyph")]
             unboxed = any(not any(_overlaps(w["bbox"], b) for b in det_boxes) for w in text_words_ln)
             flagged = any(f not in INFORMATIONAL_FLAGS for w in ln for f in w.get("flags", []))
             not_visible = any(w.get("visible") is False for w in ln)
-            if flagged or unboxed or not_visible or i in sample:
+            if flagged or unboxed or not_visible:
                 selected.append((_pad(_union(ln)), ln, i))
+            elif i in sample:
+                # ADR-046: a SAMPLED (unflagged) line is checked on a window of
+                # consecutive words <= SAMPLE_WINDOW_PT wide, not the whole line:
+                # recognition cost grows with crop width (a full-width line is
+                # ~1100 px) and the sample was 90% of all W3 crops. The scope is
+                # the window, so only the words in it are judged.
+                win = _sample_window(sorted(ln, key=lambda w: w["bbox"][0]), sha256, pno, i)
+                selected.append((_pad(_union(win)), win, None))
         # (e) detected text with no text-layer word inside (text in images)
         orphans = [b for b in det_boxes if not any(_overlaps(w["bbox"], b) for w in words)]
         for b in orphans[:MAX_ORPHAN_CROPS]:
@@ -199,6 +256,19 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
         scopes: List[list] = []
         taken: Set[int] = set()
         for li, (rect, ln, line_idx) in enumerate(selected):
+            if ln is not None and line_idx is None:
+                # ADR-046 sampled window: tight scope (no x padding, so the
+                # neighbouring words outside the window are never judged) and a
+                # direct crop clamped to the line +-10% height
+                ur = _union(ln)
+                scopes.append([round(v, 2) for v in ur])
+                m = 0.1 * max(1.0, ur[3] - ur[1])
+                c = _crop(img, [ur[0] - 1.0, ur[1] - m, ur[2] + 1.0, ur[3] + m])
+                if c is not None:
+                    crops.append(c)
+                    crop_rects.append([round(v, 2) for v in ur])
+                    crop_line.append(li)
+                continue
             if ln is not None:
                 # ADR-045: scope = the line's own word extent (x padded only).
                 # The vertically padded rect reached the next line, whose
@@ -250,18 +320,25 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
             res.failed_pages.add(pno)
             continue
         res.used_pages.add(pno)
-        res.regions[pno] = scopes
         res.stats["lines_recognised"] += len(selected)
         line_text: Dict[int, List[str]] = {}
         for rect, li, (text, score) in zip(crop_rects, crop_line, reads):
             if text.strip():
                 res.ocr_boxes.append(OcrBox(page=pno, bbox=list(rect), text=text, confidence=round(score, 3)))
                 line_text.setdefault(li, []).append(text)
+        # ADR-046: a selected line whose crops all came back EMPTY was not read
+        # (a crop OCR could not use), which is no evidence against its words. It
+        # gets no scope, so its words keep their W0+W1 witnesses instead of all
+        # becoming TEXT_SOURCE (High): one such line QUARANTINED a clean public CV.
+        res.regions[pno] = [scopes[li] for li in range(len(selected)) if line_text.get(li)]
+        res.stats["lines_unread"] = res.stats.get("lines_unread", 0) + sum(
+            1 for li in range(len(selected)) if not line_text.get(li))
         for li, (rect, ln, _idx) in enumerate(selected):
             if ln is None:
                 continue
             text = " ".join(line_text.get(li, []))
             for w in ln:  # NOT_VISIBLE confirmation (B3)
-                if w.get("visible") is False and text.strip() and _reads_word(w.get("text", ""), text, threshold):
+                if (w.get("visible") is False and text.strip() and _may_confirm(w)
+                        and _reads_word(w.get("text", ""), text, threshold)):
                     res.confirmed_visible.add(w["word_id"])
     return res

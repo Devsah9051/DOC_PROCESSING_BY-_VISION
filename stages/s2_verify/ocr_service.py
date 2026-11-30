@@ -61,7 +61,7 @@ class OCRService:
             with OCRService._model_lock:
                 if OCRService._det_model is None:
                     from paddleocr import TextDetection
-                    OCRService._det_model = TextDetection(model_name=config.ocr_det_model)
+                    OCRService._det_model = TextDetection(model_name=config.ocr_det_model, **_cpu_args())
         return OCRService._det_model
 
     def _get_rec(self):
@@ -69,7 +69,7 @@ class OCRService:
             with OCRService._model_lock:
                 if OCRService._rec_model is None:
                     from paddleocr import TextRecognition
-                    OCRService._rec_model = TextRecognition(model_name=config.ocr_rec_model)
+                    OCRService._rec_model = TextRecognition(model_name=config.ocr_rec_model, **_cpu_args())
         return OCRService._rec_model
 
     def _run(self, fn, *args):
@@ -122,11 +122,17 @@ class OCRService:
         except Exception as e:
             self._record_failure()
             raise OcrUnavailable(f"OCR recognition model load failed: {e}")
-        res = self._run(lambda cs: list(rec.predict(cs, batch_size=8)), crops)
-        out = []
-        for r in res or []:
+        # ADR-046: a batch is padded to its widest crop, so crops are recognised
+        # in aspect-ratio order (similar widths per batch: ~25-30% faster on CPU)
+        # and the results are put back in input order
+        order = sorted(range(len(crops)), key=lambda i: crops[i].shape[1] / max(1, crops[i].shape[0]))
+        res = self._run(lambda cs: list(rec.predict(cs, batch_size=8)), [crops[i] for i in order])
+        out: List[Tuple[str, float]] = [("", 0.0)] * len(crops)
+        for k, r in enumerate(res or []):
+            if k >= len(order):
+                break
             get = r.get if hasattr(r, "get") else (lambda k, d=None: d)
-            out.append((str(get("rec_text", "") or ""), float(get("rec_score", 0.0) or 0.0)))
+            out[order[k]] = (str(get("rec_text", "") or ""), float(get("rec_score", 0.0) or 0.0))
         return out
 
     def _get_model(self):
@@ -201,6 +207,31 @@ class OCRService:
         self._record_success()
         return ocr_boxes
 
+    def ocr_raw(self, image_rgb: np.ndarray) -> list:
+        """Full OCR of an image -> [(bbox_px, text, conf)] with the service's
+        timeout and circuit breaker (second-look regions, ADR-046)."""
+        import concurrent.futures
+        if not self._check_circuit():
+            raise OcrUnavailable("OCR circuit open")
+        try:
+            model = self._get_model()
+        except Exception as e:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR model load failed: {e}")
+        future = self._get_executor().submit(invoke_ocr, model, image_rgb)
+        try:
+            res = future.result(timeout=config.ocr_timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            OCRService._total_timeouts += 1
+            self._record_failure()
+            raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
+        except Exception as e:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR inference failed: {e}")
+        self._record_success()
+        return parse_ocr_output(res)
+
     def health_check(self) -> dict:
         return {
             "ready": OCRService._ready,
@@ -212,6 +243,17 @@ class OCRService:
             "total_timeouts": OCRService._total_timeouts,
             "environment": ocr_environment(),
         }
+
+
+def _cpu_args() -> dict:
+    """CPU inference threads = the machine's cores (PaddleOCR defaults to 10,
+    oversubscribing smaller hosts). Override with config.ocr_cpu_threads."""
+    import os
+    try:
+        n = int(getattr(config, "ocr_cpu_threads", 0) or 0) or (os.cpu_count() or 4)
+    except Exception:
+        n = 4
+    return {"cpu_threads": max(1, min(n, 16))}
 
 
 def get_ocr_service() -> OCRService:

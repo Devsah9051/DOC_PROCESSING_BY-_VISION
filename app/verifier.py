@@ -145,7 +145,11 @@ def verify_l1_integrity(output: Phase1Output, public_key: Optional[str] = None) 
         if not hash_ok:
             hash_ok = output.report_hash in _early_exit_hashes(output)
 
-        seal_ok = True
+        # ADR-046: an EMPTY signature used to leave seal_ok=True, so anyone could
+        # flip verdict.status, recompute the (unkeyed) report_hash, blank the
+        # signature and pass L1. Every pipeline_version seals its output; an
+        # unsigned row is never trusted (its claimed version is unsigned too).
+        seal_ok = False
         key_ok = True
         if output.signature:
             pk = public_key or public_key_b64()

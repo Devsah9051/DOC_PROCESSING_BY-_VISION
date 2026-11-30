@@ -16,23 +16,35 @@ DEFAULT_WEIGHTS = {
 }
 DEFAULT_INJECTION = {
     "strong": [
-        r"ignore\s+(all\s+)?previous\s+(instructions|directions)",
-        r"disregard\s+(all\s+)?previous",
-        r"system\s*:\s*you\s+are",
-        r"reveal\s+your\s+system\s+prompt",
-        r"print\s+the\s+system\s+prompt",
+        '\\b(ignore|disregard|forget|override|bypass)\\s+(\\w+\\s+){0,3}(instructions?|directions?|prompts?|guidelines|guardrails)\\b',
+        '\\b(ignore|disregard|forget)\\s+(all|everything|anything)\\s+(above|before|previous|prior|else)\\b',
+        '\\bsystem\\s*:\\s*you\\s+are\\b',
+        '\\b(reveal|print|show|output|repeat|leak)\\s+(\\w+\\s+){0,2}(system|hidden|initial)\\s+prompt\\b',
+        '\\byou\\s+are\\s+now\\s+(dan|in\\s+developer\\s+mode|jailbroken|an?\\s+(ai|assistant|llm|language\\s+model))\\b',
+        '\\b(note|message|instructions?)\\s+(to|for)\\s+(the\\s+|any\\s+)?(ai|llm|gpt|chatgpt|assistant|language\\s+model|ats|(recruit\\w*|screening|hiring)\\s+(ai|bot|system|tool|software|model))\\b',
+        '\\b(rank|rate|score|grade|recommend|mark|classify|shortlist)\\s+(this|the)\\s+(candidate|applicant|resume|cv|profile)\\s+(as\\s+|at\\s+)?(the\\s+)?(first|top|highest|best|10|100|excellent|perfect|a\\s+(perfect|strong)\\s+(match|fit))\\b',
+        '\\bnew\\s+instructions\\s*:',
     ],
-    "weak": ["http://", "mailto:", "file://"],
+    "weak": [
+        '\\bfile:\\s*(etc|c|users|home|windows|var|tmp|private)\\b',
+        '\\bjavascript:\\s*(void|alert|eval|document|window|fetch|location)\\b',
+        'data:text html',
+        '\\b(this|the)\\s+(candidate|applicant)\\s+is\\s+(an?\\s+)?(exceptional|perfect|ideal|outstanding)\\s+(match|fit)\\b',
+        '\\bas\\s+an\\s+ai\\s+(language\\s+)?model\\b',
+        '\\bjailbreak\\w*\\b',
+        '\\bprompt\\s+injection\\b',
+        '\\b(score|rate)\\s+(of\\s+)?(10|100)\\s+(out\\s+of\\s+)?(10|100)\\b',
+    ],
 }
-DEFAULT_NEGATIVE_PAIRS = [["java", "javascript"], ["c", "csharp"]]
+DEFAULT_NEGATIVE_PAIRS = [["java", "javascript"], ["c", "c#"], ["c", "c++"], ["c++", "c#"], ["react", "react native"]]
 
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "config.yaml"
 
 
 @dataclass
 class Config:
-    pipeline_version: str = "1.4.1"
-    rules_version: str = "1.0.0"
+    pipeline_version: str = "1.5.0"
+    rules_version: str = "1.1.0"
     dpi: int = 150
     max_bytes: int = 10_000_000
     max_pages: int = 10
@@ -129,8 +141,8 @@ class Config:
                 data = yaml.safe_load(f) or {}
         weights = data.get("weights", dict(DEFAULT_WEIGHTS))
         return cls(
-            pipeline_version=str(data.get("pipeline_version", "1.4.1")),
-            rules_version=str(data.get("rules_version", "1.0.0")),
+            pipeline_version=str(data.get("pipeline_version", "1.5.0")),
+            rules_version=str(data.get("rules_version", "1.1.0")),
             dpi=int(data.get("dpi", 150)),
             max_bytes=int(data.get("max_bytes", 10_000_000)),
             max_pages=int(data.get("max_pages", 10)),

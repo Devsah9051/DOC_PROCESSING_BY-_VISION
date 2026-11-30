@@ -47,7 +47,9 @@ def test_injection_strong():
 
 
 def test_injection_weak():
-    strong, weak = injection_scan("visit http://example.com")
+    # ADR-046: plain http:// / mailto: links are normal in CVs and no longer weak hits
+    assert injection_scan("visit http://example.com") == (False, 0.0)
+    strong, weak = injection_scan('<a href="javascript:alert(1)">')
     assert strong is False
     assert weak >= 1.0
 

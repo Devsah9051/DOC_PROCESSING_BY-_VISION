@@ -59,7 +59,9 @@ def gutter_breaks(words: Iterable) -> List[float]:
     min_width = max(MIN_GUTTER_CHARS * char_w, 4.0)
     total_chars = sum(len(b[4]) for b in boxes) or 1
 
-    step = 1.0
+    # ADR-046: bounded scan - one off-page word with x1 = 2e5 made this loop
+    # 200k steps x all boxes (seconds per page). At most 2000 probe columns.
+    step = max(1.0, (xmax - xmin) / 2000.0)
     xs: List[float] = []
     empty: List[bool] = []
     x = xmin + step

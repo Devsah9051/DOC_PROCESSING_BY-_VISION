@@ -73,55 +73,25 @@ def detect_track(filename: str) -> str:
 
 
 # S1-2: scan DOCX link targets + metadata for injection text (reuse Stage 2 patterns)
-DOCX_INJECTION_PATTERNS = [
-    r"ignore\s+all\s+previous\s+instructions",
-    r"disregard\s+all\s+prior\s+instructions",
-    r"system\s*[:]",
-    r"you\s+are\s+now\s+a",
-    r"jailbreak",
-    r"prompt\s+injection",
-    r"override\s+safety",
-    r"forget\s+everything",
-    r"new\s+instructions\s*[:]",
-]
 
 
 def _scan_docx_parts_for_injection(file_bytes: bytes) -> list[ScanFinding]:
-    """Scan DOCX document.xml, headers, and core props for injection patterns."""
-    import re
+    """Injection scan of every DOCX story / metadata part (ADR-046: shared,
+    normalised patterns from app.injection; footers, footnotes, comments and
+    custom properties included; runs joined so split phrases match)."""
+    from app.injection import scan_docx_parts
     findings: list[ScanFinding] = []
     try:
         with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
-            parts_to_scan = []
-            for name in zf.namelist():
-                if name == "word/document.xml":
-                    parts_to_scan.append(("word/document.xml", zf.read(name)))
-                elif name.startswith("word/header") and name.endswith(".xml"):
-                    try:
-                        parts_to_scan.append((name, zf.read(name)))
-                    except Exception:
-                        pass
-                elif name == "docProps/core.xml":
-                    try:
-                        parts_to_scan.append(("docProps/core.xml", zf.read(name)))
-                    except Exception:
-                        pass
-            for part_name, content in parts_to_scan:
-                try:
-                    text = content.decode("utf-8", errors="replace")
-                except Exception:
-                    continue
-                for pat in DOCX_INJECTION_PATTERNS:
-                    if re.search(pat, text, re.IGNORECASE):
-                        findings.append(ScanFinding(
-                            rule_id="DOCX_INJECTION_PATTERN",
-                            stage="injection",
-                            scan_layer="docx_metadata",
-                            severity="High",
-                            description=f"Injection pattern detected in {part_name}",
-                            matched_strings=[pat],
-                        ))
-                        break  # one finding per part
+            for part_name, strong, weak in scan_docx_parts(zf):
+                findings.append(ScanFinding(
+                    rule_id="DOCX_INJECTION_PATTERN" if strong else "DOCX_INJECTION_WEAK",
+                    stage="injection",
+                    scan_layer="docx_metadata",
+                    severity="High" if strong else "Low",
+                    description=f"Injection pattern detected in {part_name}",
+                    matched_strings=list(weak)[:3],
+                ))
     except zipfile.BadZipFile:
         pass
     return findings
@@ -297,17 +267,15 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
                         reason="archive_bomb",
                         scan_findings=raw_findings,
                     )
-                total_compressed = sum(i.compress_size for i in entries)
-                total_uncompressed = sum(i.file_size for i in entries)
-                if total_compressed > 0:
-                    ratio = total_uncompressed / total_compressed
-                    if ratio > cfg.max_compression_ratio:
+                from app.scanner import zip_bomb_reason
+                bomb = zip_bomb_reason(entries, cfg.max_compression_ratio)
+                if bomb:
                         raw_findings.append(ScanFinding(
                             rule_id="ZIP_BOMB_RATIO",
                             stage="zip",
                             scan_layer="zip",
                             severity="High",
-                            description=f"Compression ratio {ratio:.1f}x > {cfg.max_compression_ratio}x",
+                            description=bomb,
                         ))
                         return IntakeContext(
                             outcome="BLOCKED", sha256=sha, size_bytes=size_bytes, filename=filename,
@@ -350,6 +318,8 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
                         )
                 # S1-2: scan link targets + metadata for injection text
                 injection_findings = _scan_docx_parts_for_injection(file_bytes)
+                raw_findings.extend(f for f in injection_findings if f.severity != "High")
+                injection_findings = [f for f in injection_findings if f.severity == "High"]
                 if injection_findings:
                     raw_findings.extend(injection_findings)
                     return IntakeContext(
@@ -397,45 +367,41 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
                 version_id="", version_seq=0, uploaded_at=uploaded_at,
                 reason="encrypted",
             )
-        # Structural check: iterate pages with read_contents() on the same handle
-        try:
-            for page in doc:
-                _ = page.read_contents()
-        except Exception as exc:
+        # ADR-046: cheap limits FIRST. The page count, object count and page size
+        # used to be checked only after reading every page's content stream and
+        # rendering every page at full DPI, so a 10 MB PDF with ~10^5 tiny pages or
+        # a 14400 pt page (900 Mpx, ~2.7 GB RGB) was fully processed before rejection.
+        def _reject(reason: str):
             doc.close()
             return IntakeContext(
                 outcome="REJECTED", sha256=sha, size_bytes=size_bytes, filename=filename,
                 file_type=file_type, track=track,
                 version_id="", version_seq=0, uploaded_at=uploaded_at,
-                reason=f"page_read_failed: {exc}",
+                reason=reason,
             )
+
         if doc.page_count > cfg.max_pages:
-            doc.close()
-            return IntakeContext(
-                outcome="REJECTED", sha256=sha, size_bytes=size_bytes, filename=filename,
-                file_type=file_type, track=track,
-                version_id="", version_seq=0, uploaded_at=uploaded_at,
-                reason="too_many_pages",
-            )
+            return _reject("too_many_pages")
+        max_objects = int(getattr(cfg, "max_pdf_objects", 0) or 0)
+        if max_objects and doc.xref_length() > max_objects:
+            return _reject("too_many_objects")
+        scale = float(cfg.dpi) / 72.0
+        for page in doc:
+            r = page.rect
+            if (r.width * scale) * (r.height * scale) > cfg.max_pixels:
+                return _reject("page_exceeds_max_pixels")
+        # Structural check: iterate pages with read_contents() on the same handle,
+        # and make sure each page can be rasterised (a tiny render: Stage 2 renders
+        # at full DPI anyway)
         for page in doc:
             try:
-                pix = page.get_pixmap(dpi=cfg.dpi)
+                _ = page.read_contents()
             except Exception as exc:
-                doc.close()
-                return IntakeContext(
-                    outcome="REJECTED", sha256=sha, size_bytes=size_bytes, filename=filename,
-                    file_type=file_type, track=track,
-                    version_id="", version_seq=0, uploaded_at=uploaded_at,
-                    reason=f"page_render_failed: {exc}",
-                )
-            if pix.width * pix.height > cfg.max_pixels:
-                doc.close()
-                return IntakeContext(
-                    outcome="REJECTED", sha256=sha, size_bytes=size_bytes, filename=filename,
-                    file_type=file_type, track=track,
-                    version_id="", version_seq=0, uploaded_at=uploaded_at,
-                    reason="page_exceeds_max_pixels",
-                )
+                return _reject(f"page_read_failed: {exc}")
+            try:
+                page.get_pixmap(dpi=18)
+            except Exception as exc:
+                return _reject(f"page_render_failed: {exc}")
         page_count = doc.page_count
         encrypted = bool(doc.is_encrypted)
 

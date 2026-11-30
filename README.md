@@ -161,10 +161,11 @@ npm run build      # production build (dist/)
 See [Configuration (generated)](#configuration-generated).
 
 ## Test Count
-**487 tests** collected (2026-11-30, ADR-045): 478 passed, 9 skipped without a test DB, 0 failed; the
+**539 tests** collected (2026-11-30, ADR-046): 529 passed, 10 skipped without a test DB, 0 failed; the
 Postgres-marked tests pass with `TEST_DATABASE_URL` pointing at a `*_test` database. Reference environment:
 Python 3.11 + `uv sync` (PaddleOCR 3.4.1 / Paddle 3.2.2). Run locally on Linux with `scripts/dev.sh`; status and
-corpus numbers in `PROGRESS_REPORT.md`.
+measurements in `PROGRESS_REPORT.md`. Adversarial / extraction suites: `scripts/eval/csv_suite.py` (resumes rendered
+from `resume_data.csv` + 16 attack techniques), `scripts/eval/attack_pdfs.py` (30 hand-built evasion cases).
 
 ```bash
 # Postgres-marked tests run only against a database whose name ends in _test (tests/pg_guard.py)
@@ -176,8 +177,8 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 <!-- config-table:start -->
 | Key | Default | Notes |
 |---|---|---|
-| `pipeline_version` | 1.4.1 | 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
-| `rules_version` | 1.0.0 |  |
+| `pipeline_version` | 1.5.0 | 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
+| `rules_version` | 1.1.0 |  |
 | `dpi` | 150 |  |
 | `max_bytes` | 10000000 |  |
 | `max_pages` | 10 |  |
@@ -213,7 +214,7 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 | `structure_flags_feed_verdict` | false | P2: M1-M5 / R8 / R9 may lift CLEAN->REVIEW (never QUARANTINE) |
 | `proposer_agreement_threshold` | 0.8 | P2: proposer agreement gate (Jaccard) |
 | `normalise_jd_enabled` | false |  |
-| `negative_pairs` | [["java", "javascript"], ["c", "csharp"]] |  |
+| `negative_pairs` | (list, 5 entries - see config.yaml) |  |
 | `verifier_enabled` | false | default off (matches Config default); turns on L1-L3 per upload |
 | `max_concurrent_pages` | 4 |  |
 | `db_pool_min_size` | 2 |  |

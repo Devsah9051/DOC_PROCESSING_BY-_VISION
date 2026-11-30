@@ -8,11 +8,13 @@ import pymupdf
 from app.config import config
 from app.hash import block_hash, clean_hash
 from app.schemas import PageReport, WordRecord, Flag, Verdict
+from stages.s2_verify.raw_layer import raw_layer_flags
 from stages.s2_verify.text_extractor import (
     _extract_text_words,
     _image_area_ratio,
 )
-from stages.s2_verify.rules_engine import cheap_rules, font_rules, RULES, aggregate_flags, page_shape_context
+from stages.s2_verify.rules_engine import (cheap_rules, font_rules, RULES, aggregate_flags, page_shape_context,
+                                          strip_format_chars, homoglyph_words)
 from stages.s2_verify.render_engine import (
     render_page,
     make_text_erased,
@@ -39,14 +41,125 @@ from stages.s2_verify.verdict_engine import (
 __all__ = ["verify_pages", "verify_pages_async"]
 
 
+OVERFLOW_BAND_PT = 45.0
+
+
+def _alnum(t: str) -> str:
+    return "".join(c for c in t.lower() if c.isalnum())
+
+
+def _is_subsequence(small: str, big: str) -> bool:
+    it = iter(big)
+    return all(c in it for c in small)
+
+
+def _page_lines(page) -> list:
+    """[(y0, y1, [words])] text lines of a page, top to bottom."""
+    out = []
+    try:
+        for b in page.get_text("dict").get("blocks", []):
+            for ln in b.get("lines", []):
+                t = "".join(sp.get("text", "") for sp in ln.get("spans", []))
+                if t.strip():
+                    out.append((ln["bbox"][1], ln["bbox"][3], t.split()))
+    except Exception:
+        return []
+    return sorted(out)
+
+
+def _line_groups(words) -> list:
+    groups: list = []
+    for w in sorted(words, key=lambda w: (round(w["bbox"][1]), w["bbox"][0])):
+        if groups and abs(groups[-1][0]["bbox"][1] - w["bbox"][1]) <= 2.0:
+            groups[-1].append(w)
+        else:
+            groups.append([w])
+    return groups
+
+
+def _repeats(line_words, other: str) -> bool:
+    """The line's letters (spacing ignored: one copy is often glued, "fromrawmaterials")
+    appear in the other page's band text."""
+    from rapidfuzz import fuzz
+    line = _alnum("".join(w["text"] for w in line_words))
+    if len(line) < 8 or not other:
+        return False
+    return line in other or fuzz.partial_ratio(line, other) >= 90
+
+
+def _drop_page_overflow(page, doc, words, flags, injection_texts=None):
+    """ADR-046: print-to-PDF (wkhtmltopdf, browsers) clips the line that crosses
+    a page break: the bottom of page N shows its top half, the top of page N+1
+    its bottom half (or a full repeat). Both copies are only partly drawn, so the
+    ghost diff (NOT_VISIBLE) and OCR (MISMATCH / TEXT_SOURCE) judged them hidden
+    and clean public CVs were QUARANTINED.
+      * glyph FRAGMENTS at the bottom whose letters are, in order, the next page's
+        opening line -> dropped (the full text is on the next page);
+      * a top-band line repeating a bottom-band line of the previous page ->
+        dropped (duplicate);
+      * a bottom-band line repeated at the top of the next page -> kept, marked
+        overflow_dup (exempt from the visibility / OCR judgement).
+    Repeating visible content gives an attacker nothing; dropped text is still
+    injection-scanned."""
+    if not words:
+        return words
+    h = page.rect.height
+    drop: set = set()
+
+    # bottom band vs next page
+    if page.number + 1 < len(doc):
+        band = [w for w in words if w["bbox"][1] >= h - OVERFLOW_BAND_PT]
+        nxt_lines = _page_lines(doc[page.number + 1])[:2] if band else []
+        if band and nxt_lines:
+            window = _alnum(" ".join(t for _, _, ws in nxt_lines for t in ws))
+            lens = sorted(len(w["text"]) for w in band)
+            frag = _alnum("".join(w["text"] for w in sorted(band, key=lambda w: (round(w["bbox"][1]),
+                                                                                    w["bbox"][0]))))
+            if lens[len(lens) // 2] <= 3 and len(frag) >= 5 and _is_subsequence(frag, window):
+                drop |= {id(w) for w in band}
+            else:
+                for grp in _line_groups(band):
+                    if _repeats(grp, window):
+                        for w in grp:
+                            w["overflow_dup"] = True
+    # top band vs previous page
+    if page.number > 0:
+        top = [w for w in words if w["bbox"][3] <= OVERFLOW_BAND_PT and id(w) not in drop]
+        if top:
+            ph = doc[page.number - 1].rect.height
+            prev = _alnum(" ".join(t for y0, _, ws in _page_lines(doc[page.number - 1])
+                                    if y0 >= ph - OVERFLOW_BAND_PT for t in ws))
+            for grp in _line_groups(top):
+                g_lens = sorted(len(w["text"]) for w in grp)
+                frag = _alnum("".join(w["text"] for w in grp))
+                if _repeats(grp, prev):
+                    drop |= {id(w) for w in grp}
+                # descender tails ("g", "p", "yp") of the line clipped at the top
+                elif (prev and frag and g_lens[len(g_lens) // 2] <= 3 and len(frag) <= 12
+                      and _is_subsequence(frag, prev)):
+                    drop |= {id(w) for w in grp}
+    if not drop:
+        return words
+    dropped = [w for w in words if id(w) in drop]
+    if injection_texts is not None:
+        injection_texts.append(" ".join(w["text"] for w in dropped))
+    flags.append(("PAGE_OVERFLOW_CLIPPED", f"page {page.number}: {len(dropped)} words of a line clipped at the page "
+                  "break and repeated on the neighbouring page", "informational", page.number))
+    return [w for w in words if id(w) not in drop]
+
+
 def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_images, page_reports):
     """Process a single page: extract words, apply rules, render, ghost diff, contrast."""
     pno = page.number
     rect = page.rect
     try:
         words = _extract_text_words(page, pno, doc)
-    except Exception:
+    except Exception as exc:
+        # never silent (ADR-046): a page whose text layer cannot be read skips every
+        # text-layer rule, so it must weigh on the verdict
         words = []
+        flags.append(("TEXT_EXTRACTION_FAILED", f"page {pno}: {type(exc).__name__}", "medium", pno))
+    words = _drop_page_overflow(page, doc, words, flags, all_injection_texts)
     has_text_layer = len(words) >= MIN_TEXT_LAYER_WORDS
     page_flags: List[Flag] = []
 
@@ -64,8 +177,9 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
         shape_ctx = page_shape_context(page) if words else None
     except Exception:
         shape_ctx = None
-    try:
-        for w in words:
+    for w in words:
+        # per word: one failing word must not drop the rest of the page (ADR-046)
+        try:
             for r in cheap_rules(w, rect, page, shape_ctx=shape_ctx):
                 if r.rule_id == "COVERED_BY_SHAPE":
                     # decided after the render witness (ghost diff) below
@@ -79,10 +193,24 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
             for r in font_rules(w):
                 flags.append((r.rule_id, r.evidence, r.severity, pno))
                 w["flags"].append(r.rule_id)
-            text_words.append(w)
-            all_injection_texts.append(w["text"])
-    except Exception:
-        pass
+        except Exception as exc:
+            flags.append(("TEXT_EXTRACTION_FAILED", f"page {pno} rule error: {type(exc).__name__}", "medium", pno))
+        # ADR-046: zero-width / bidi / tag chars are evidence (flagged above), never
+        # content - "Pyt\u200bhon" reaches clean_text, the injection scan and the
+        # skill matcher as "Python"
+        clean = strip_format_chars(w["text"])
+        if clean != w["text"]:
+            w["raw_text"] = w["text"]
+            w["text"] = clean
+        if not w["text"].strip():
+            continue
+        text_words.append(w)
+        all_injection_texts.append(w["text"])
+
+    for w in homoglyph_words(words):
+        flags.append(("HOMOGLYPH_WORD", f"all-confusable non-Latin word on a Latin page: {w['text'][:20]!r}",
+                      "medium", pno))
+        w["flags"].append("HOMOGLYPH_WORD")
 
     orig = erased = None
     needs_ocr = False
@@ -117,7 +245,8 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                         flags.append(("NOT_VISIBLE_UNCONFIRMED",
                                       f"word '{w['text']}' ink={gd.ink:.2f} (punctuation-only thin glyph)",
                                       "informational", pno))
-                    nv = gd.not_visible and not w.get("icon_glyph") and not punct_only
+                    nv = (gd.not_visible and not w.get("icon_glyph") and not punct_only
+                          and not w.get("overflow_dup"))
                     w["visible"] = not nv
                     w["ink"] = gd.ink
                     if nv:
@@ -359,10 +488,25 @@ def classify_with_second_look(text_words, ocr_boxes, full_images, ocr_available_
         text_words, list(ocr_boxes) + new_boxes, ocr_available_pages=ocr_available_pages, ocr_regions=ocr_regions,
     )
 
+
+def _unrotate(doc) -> None:
+    """ADR-046: text boxes are in UNROTATED page space but a /Rotate page renders
+    rotated, so every crop / ghost diff judged the wrong pixels (a clean
+    /Rotate 90 page was QUARANTINED). Stage 2 works on its own in-memory copy of
+    the document, so the rotation is dropped here; boxes and pixels then agree."""
+    for page in doc:
+        try:
+            if page.rotation:
+                page.set_rotation(0)
+        except Exception:
+            continue
+
+
 def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     """Run Stage 2 over every page (synchronous).
     Returns (page_reports, flags, matched, ocr_only, clean_text, verdict,
              block_records, parse_status, clean_artifact_sha256)."""
+    _unrotate(doc)
     page_reports: List[PageReport] = []
     flags: List[tuple] = []
     text_words: List[dict] = []
@@ -402,7 +546,11 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     # (erase failed). Audit-sample pages with good text layers don't need
     # OCR, so OCR failure there doesn't affect the tier.
     ocr_needed_pages = {pno for pno, (_, _, needs) in page_images.items() if needs}
-    ocr_failure_pages = set(ocr_needed_pages)
+    # ADR-046: a page that needed OCR is a failure only if OCR did NOT then run on
+    # it (it used to be flagged NEEDS_OCR/high and forced to REVIEW even when the
+    # OCR witness read it fine)
+    ocr_failure_pages = {p for p in ocr_needed_pages
+                         if not page_ocr_used.get(p) or p in set(ocr_failed_pages_from_ocr_gate)}
     for pno in ocr_failure_pages:
         flags.append(("NEEDS_OCR", f"page {pno} OCR unavailable or required", "high", pno))
         page_reports[pno].needs_ocr = True
@@ -427,6 +575,9 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     # Add findings for words excluded from clean text (MISMATCH, TEXT_ONLY, NOT_VISIBLE)
     flags.extend(excluded_findings(matched))
 
+    # ADR-046: text a naive parser reads but that is never painted (off-page,
+    # clipped, hidden optional-content layer); its text also goes to the injection scan
+    flags.extend(raw_layer_flags(doc, all_injection_texts))
     strong, weak = scan_injection_sources(doc, all_injection_texts)
     if strong:
         flags.append(("INJECTION_STRONG", "strong injection pattern detected", "high", None))
@@ -499,6 +650,7 @@ def _ocr_page_work(orig, regions, pno, all_injection_texts):
 
 async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_pool=None):
     """Async Stage 2: page-level concurrency with bounded semaphore."""
+    _unrotate(doc)
     import asyncio
     from stages.s2_verify.ocr import OcrUnavailable
     sem = asyncio.Semaphore(cfg.max_concurrent_pages)
@@ -578,7 +730,11 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
 
     # OCR failure only matters for pages that actually needed OCR (erase failed)
     ocr_needed_pages = {pno for pno, (_, _, needs) in page_images.items() if needs}
-    ocr_failure_pages = set(ocr_needed_pages)
+    # ADR-046: a page that needed OCR is a failure only if OCR did NOT then run on
+    # it (it used to be flagged NEEDS_OCR/high and forced to REVIEW even when the
+    # OCR witness read it fine)
+    ocr_failure_pages = {p for p in ocr_needed_pages
+                         if not page_ocr_used.get(p) or p in set(ocr_failed_pages_from_ocr_gate)}
     for pno in ocr_failure_pages:
         flags.append(("NEEDS_OCR", f"page {pno} OCR unavailable or required", "high", pno))
         page_reports[pno].needs_ocr = True
@@ -604,6 +760,9 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
     # Add findings for words excluded from clean text (MISMATCH, TEXT_ONLY, NOT_VISIBLE)
     flags.extend(excluded_findings(matched))
 
+    # ADR-046: text a naive parser reads but that is never painted (off-page,
+    # clipped, hidden optional-content layer); its text also goes to the injection scan
+    flags.extend(raw_layer_flags(doc, all_injection_texts))
     strong, weak = scan_injection_sources(doc, all_injection_texts)
     if strong:
         flags.append(("INJECTION_STRONG", "strong injection pattern detected", "high", None))

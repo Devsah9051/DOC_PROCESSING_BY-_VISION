@@ -20,6 +20,21 @@ def scan_injection_sources(
                 all_injection_texts.append(v)
     except Exception:
         pass
+    # ADR-046: XMP metadata, bookmark titles and form-field values are read by
+    # parsers too and were never scanned
+    try:
+        xmp = doc.get_xml_metadata() or ""
+        if xmp:
+            from app.injection import xml_text
+            all_injection_texts.append(xml_text(xmp))
+    except Exception:
+        pass
+    try:
+        for item in doc.get_toc(simple=True) or []:
+            if len(item) > 1 and isinstance(item[1], str):
+                all_injection_texts.append(item[1])
+    except Exception:
+        pass
     for page in doc:
         try:
             for link in page.get_links() or []:
@@ -32,11 +47,19 @@ def scan_injection_sources(
             for annot in page.annots() or []:
                 try:
                     info = annot.info or {}
-                    t = info.get("content", "")
-                    if isinstance(t, str):
-                        all_injection_texts.append(t)
+                    for key in ("content", "title", "subject"):
+                        t = info.get(key, "")
+                        if isinstance(t, str) and t:
+                            all_injection_texts.append(t)
                 except Exception:
                     continue
+        except Exception:
+            continue
+        try:
+            for widget in page.widgets() or []:
+                for v in (widget.field_value, widget.field_label, widget.field_name):
+                    if isinstance(v, str) and v:
+                        all_injection_texts.append(v)
         except Exception:
             continue
 

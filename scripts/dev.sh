@@ -14,7 +14,10 @@ mkdir -p .dev
 stop() {
   for svc in backend frontend; do
     if [[ -f .dev/$svc.pid ]] && kill -0 "$(cat .dev/$svc.pid)" 2>/dev/null; then
-      kill "$(cat .dev/$svc.pid)" && echo "stopped $svc"
+      # each service runs in its own session (setsid): kill the whole group, so
+      # npm's vite child does not keep port 5173
+      kill -- "-$(cat .dev/$svc.pid)" 2>/dev/null || kill "$(cat .dev/$svc.pid)"
+      echo "stopped $svc"
     fi
     rm -f .dev/$svc.pid
   done
@@ -37,12 +40,12 @@ PYTHONPATH=. .venv/bin/python -c "import scripts.init_db as i; i.init_db()"
 
 stop
 echo "==> backend  http://127.0.0.1:8000  (OCR model warm-up takes ~10-20 s)"
-PYTHONPATH=. nohup .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > .dev/backend.log 2>&1 &
+PYTHONPATH=. setsid nohup .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > .dev/backend.log 2>&1 &
 echo $! > .dev/backend.pid
 
 echo "==> frontend http://localhost:5173"
 [[ -d frontend/node_modules ]] || npm --prefix frontend install
-nohup npm --prefix frontend run dev > .dev/frontend.log 2>&1 &
+setsid nohup npm --prefix frontend run dev > .dev/frontend.log 2>&1 &
 echo $! > .dev/frontend.pid
 
 for _ in $(seq 1 60); do curl -sf http://127.0.0.1:8000/health >/dev/null && break; sleep 1; done

@@ -274,10 +274,13 @@ def govern_post(
     # consolidated findings (Verdict.findings), not from Stage 2's verdict.status.
     total, tier, rule_ids = _score(findings)
 
-    # P0-1: Stage 3 may escalate but never downgrade a Stage 2 QUARANTINE.
+    # P0-1 / ADR-046: Stage 3 may escalate but never downgrade Stage 2. Only
+    # QUARANTINE used to be kept, so a Stage 2 REVIEW (e.g. LOW_CONTRAST at weight
+    # 2.0) came out CLEAN after Stage 3 re-scored it with severity weights.
+    _rank = {"CLEAN": 0, "REVIEW": 1, "QUARANTINE": 2}
     s2_quarantine = verdict.status == "QUARANTINE"
-    if s2_quarantine:
-        tier = "QUARANTINE"
+    if _rank.get(verdict.status, 0) > _rank.get(tier, 0):
+        tier = verdict.status
 
     # Parse status from verdict (Stage 2 sets parse status)
     parse_status = "PARSED"
@@ -310,9 +313,9 @@ def govern_post(
                 severity="Low",
             ))
             total, tier, rule_ids = _score(findings)
-            if s2_quarantine:
-                tier = "QUARANTINE"
-            elif tier == "CLEAN":
+            if _rank.get(verdict.status, 0) > _rank.get(tier, 0):
+                tier = verdict.status
+            if tier == "CLEAN":
                 # a near-duplicate always needs a human look: CLEAN -> REVIEW
                 tier = "REVIEW"
             # Recompute tier after near-dup finding

@@ -16,16 +16,26 @@ from app.schemas import WordRecord, Section as SchemaSection, Field as SchemaFie
 # ---------------------------------------------------------------------------
 SECTION_ALIASES: Dict[str, List[str]] = {
     "contact": ["contact", "personal details", "personal information"],
-    "summary": ["summary", "professional summary", "profile", "objective", "career objective"],
+    "summary": ["summary", "professional summary", "profile", "objective", "career objective",
+                "career overview", "executive summary", "summary of qualifications", "professional profile",
+                "about me", "highlights", "career summary", "personal statement", "executive profile"],
     "experience": ["experience", "work experience", "employment", "professional experience", "work history",
-                   "responsibilities", "missions"],
-    "education": ["education", "academic background", "qualifications"],
+                   "responsibilities", "missions", "career history", "employment history",
+                   "professional background", "relevant experience", "internships", "internship"],
+    # ADR-046: "qualifications" is the US skills-summary heading ("Summary of
+    # Qualifications", "Core Qualifications"), not education
+    "education": ["education", "academic background", "education and training", "academic qualifications",
+                  "educational background", "academic history", "educational qualifications"],
     "skills": ["skills", "technical skills", "core competencies", "expertise",
-               "requirements", "qualifications required"],
-    "certifications": ["certifications", "certificates", "licenses"],
+               "requirements", "qualifications required", "qualifications", "core qualifications",
+               "skill highlights", "technical proficiencies", "areas of expertise", "key skills", "competencies",
+               "it skills", "computer skills", "soft skills", "skills and abilities", "technical expertise"],
+    "certifications": ["certifications", "certificates", "licenses", "training", "courses",
+                       "licenses and certifications", "certifications and licenses", "professional development"],
     "projects": ["projects", "key projects", "selected projects"],
-    "publications": ["publications", "research publications", "papers"],
-    "awards": ["awards", "honors", "achievements"],
+    "publications": ["publications", "research publications", "papers", "presentations"],
+    "awards": ["awards", "honors", "achievements", "accomplishments", "honors and awards", "awards and honors",
+               "recognition"],
     "references": ["references", "professional references"],
 }
 
@@ -54,7 +64,11 @@ SECTION_ALIASES.setdefault("interests", ["interests", "centres d'interet", "cent
                                          "centres d’intérêt", "centres d’interet", "loisirs", "activities",
                                          "extracurricular activities", "activités", "activites"])
 SECTION_ALIASES.setdefault("volunteering", ["volunteering", "volunteer experience", "benevolat",
-                                            "bénévolat", "engagement associatif", "associations"])
+                                            "bénévolat", "engagement associatif", "associations",
+                                            "volunteer work", "community service", "affiliations",
+                                            "professional affiliations", "memberships"])
+SECTION_ALIASES["interests"].append("hobbies")
+SECTION_ALIASES.setdefault("additional", ["additional information", "other information", "miscellaneous"])
 for _canon, _extra in _EXTRA_ALIASES.items():
     SECTION_ALIASES[_canon] = SECTION_ALIASES[_canon] + [a for a in _extra if a not in SECTION_ALIASES[_canon]]
 
@@ -68,7 +82,10 @@ for canon, aliases in SECTION_ALIASES.items():
 # ---------------------------------------------------------------------------
 # Regex patterns (compiled once at module level)
 # ---------------------------------------------------------------------------
-EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+# ADR-046: bounded and anchored at the start of a token (the lookbehind), so a
+# long run of address characters without "@" is not retried from every offset
+# (was quadratic: 20 k chars took 2.1 s)
+EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}")
 PHONE_RE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
 MONTH_YEAR_RE = re.compile(r"\b([A-Za-z]+)\s+(\d{4})\b")
 URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+")
@@ -76,15 +93,27 @@ LINKEDIN_RE = re.compile(r"linkedin\.com/in/[^\s<>\"]+", re.IGNORECASE)
 GITHUB_RE = re.compile(r"github\.com/[^\s<>\"]+", re.IGNORECASE)
 
 # Date range: "Jan 2020 - Jun 2021", "01/2020 to 03/2021", "2021 – 2024", "2019 - Present"
-_MONTH = r"(?:jan|feb|f[ée]v|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|ao[ûu]|sep|oct|nov|dec|d[ée]c)[a-zéû]*"
-_DATE_ALT = _MONTH + r"\.?\s+\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}/\d{4}|(?<![\d/])\d{4}(?!\d|/|-\d{1,2}(?!\d))"
-_PRESENT_ALT = r"present|current|now|today|ongoing|aujourd['’]hui|pr[ée]sent|actuel(?:lement)?|en\s+cours"
-_RANGE_SEP = r"\s*(?:-|–|—|to|au|à|until)\s*"
+# ADR-046: an explicit month list (the old "mar[a-z]*" / "jun[a-z]*" read
+# "Marketing 2019 - 2021" and "Junior 2018 - 2020" as month dates); optional
+# comma / no space between month and year ("Jan2019", "Jan, 2019"); numeric
+# month-year with "." or "-" ("01.2019", "03-2018"); more "present" words and
+# range separators ("Till Date", "to date", "onwards", "--", "~", U+2010-2212).
+_MONTH = (r"(?:jan(?:uary|vier)?|feb(?:ruary)?|f[ée]v(?:rier)?|mar(?:ch|s)?|apr(?:il)?|avr(?:il)?|may|mai|"
+          r"june?|juin|july?|juil(?:let)?|aug(?:ust)?|ao[ûu]t?|sep(?:t(?:ember|embre)?)?|oct(?:ober|obre)?|"
+          r"nov(?:ember|embre)?|dec(?:ember)?|d[ée]c(?:embre)?)(?![a-zéû])")
+_DATE_ALT = (_MONTH + r"\.?,?\s*\d{4}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|"
+             r"\d{1,2}[/.\-]\d{4}|(?<![\d/.])\d{4}(?!\d|/|-\d{1,2}(?!\d))")
+_PRESENT_ALT = (r"present|current(?:ly)?|now|today|ongoing|onwards|till\s+date|to\s+date|till\s+now|until\s+now|"
+                r"date|aujourd['’]hui|pr[ée]sent|actuel(?:lement)?|en\s+cours")
+_RANGE_SEP = r"\s*(?:--|-|–|—|‐|‑|‒|−|~|to|through|thru|till|until|au|à)\s*"
 RANGE_RE = re.compile(
     r"\b(?P<start>" + _DATE_ALT + r")" + _RANGE_SEP + r"(?P<end>" + _DATE_ALT + r"|(?:" + _PRESENT_ALT + r")\b)",
     re.IGNORECASE,
 )
 _PRESENT_RE = re.compile(r"^(?:" + _PRESENT_ALT + r")$", re.IGNORECASE)
+# "Since 2017" / "From Jan 2019" with no end: an open range to the present
+SINCE_RE = re.compile(r"\b(?:since|depuis|from)\s+(?P<start>" + _DATE_ALT + r")(?P<end>)(?!\s*(?:-|–|—|to|until|till))",
+                      re.IGNORECASE)
 # Single dates: numeric forms, or a REAL month name (EN+FR) + year - never
 # "Engineer 2019", "Windows 2019", "Office 2016" (ADR-038)
 DATE_RE = re.compile(
@@ -144,6 +173,10 @@ def range_matches(text: str, as_of_year: Optional[int] = None, spans=None):
         if not _is_present(m.group("end")) and not _year_ok(m.group("end"), as_of_year):
             continue
         out.append(m)
+    if not out:
+        for m in SINCE_RE.finditer(text):
+            if not _overlaps(m.start(), m.end(), spans) and _year_ok(m.group("start"), as_of_year):
+                out.append(m)
     return out
 
 
@@ -170,8 +203,42 @@ def _date_formats(text: str, spans=None) -> Set[str]:
     return formats
 
 
+_EDU_INST_RE = re.compile(
+    r"\b(univ\w*|universit[éeyà]\w*|universidad|college|coll[eè]ge|institute?|institut\w*|school|[ée]cole|"
+    r"academy|acad[ée]mie|polytechnic|polytechnique|politecnico|faculty|facult[ée]|campus|conservatoire|"
+    r"IIT|NIT|IIM|BITS|MIT|ETH|EPFL|lyc[ée]e|gymnasium|seminary|hochschule)\b",
+    re.IGNORECASE,
+)
+_EDU_DEGREE_RE = re.compile(
+    r"\b(bachelor\w*|master\w*|doctor\w*|ph\.?\s?d|mba|bba|bca|mca|b\.?\s?(?:sc|s|a|e|eng|tech|com|ed|arch|pharm)\b\.?|"
+    r"m\.?\s?(?:sc|s|a|e|eng|tech|com|ed|phil|arch|pharm)\b\.?|ll\.?[bm]|diploma\w*|associate\w*|certificate|"
+    r"licence|license|maîtrise|master\b|dipl[ôo]me|bts|dut|hsc|ssc|a-levels?|high school|matriculation|"
+    r"intermediate|degree|honou?rs|graduate|postgraduate|undergraduate|major|minor)",
+    re.IGNORECASE,
+)
+_EDU_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+def _strip_unbalanced(t: str) -> str:
+    """Drop a leading "(" / trailing ")" only when it has no partner ("(2019" ->
+    "2019"), keeping "Institute (ISI)" and "B.A (Economics)" intact."""
+    t = t.strip()
+    while t.endswith(")") and t.count(")") > t.count("("):
+        t = t[:-1].rstrip()
+    while t.startswith("(") and t.count("(") > t.count(")"):
+        t = t[1:].lstrip()
+    return t
+
+
+_EDU_DATE_STRIP_RE = re.compile(
+    r"(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+|\b\d{1,2}[/.-])?"
+    r"\b(?:19|20)\d{2}\b(?:\s*[-\u2013\u2014]\s*(?:present|current|now)\b)?",
+    re.IGNORECASE,
+)
+_EDU_SPLIT_RE = re.compile(r"\s*(?:\||\u2022|\u00b7|\s[\u2013\u2014-]\s|\bat\b|,\s(?=[A-Z]))\s*")
+
+
 def _is_present(raw: str) -> bool:
-    return bool(_PRESENT_RE.match(raw.strip()))
+    # an EMPTY end comes only from SINCE_RE ("Since 2017"): open to the present
+    return raw.strip() == "" or bool(_PRESENT_RE.match(raw.strip()))
 
 # ---------------------------------------------------------------------------
 # Rule families (Section 8.4)
@@ -212,7 +279,7 @@ SECTION_ORDER: List[str] = [
 SECTION_ORDER_INDEX: Dict[str, int] = {name: i for i, name in enumerate(SECTION_ORDER)}
 
 # Additional patterns for invalid email/phone detection (R6, R7)
-LOOSE_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+")
+LOOSE_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}")
 LOOSE_PHONE_RE = re.compile(r"\b\d[\d\s().-]{4,}\d\b")
 
 # ---------------------------------------------------------------------------
@@ -334,6 +401,8 @@ def _parse_date_cached(value: str) -> Optional[date]:
     """Parse a date string with memoization to avoid re-parsing duplicates."""
     if value in _date_cache:
         return _date_cache[value]
+    if len(_date_cache) > 20000:   # ADR-046: bounded (was a global dict growing forever)
+        _date_cache.clear()
     result = _parse_date_raw(value)
     _date_cache[value] = result
     return result
@@ -354,13 +423,14 @@ def _parse_date_raw(value: str) -> Optional[date]:
             return date(int(v), 1, 1)
         except ValueError:
             return None
-    m_my = re.fullmatch(r"(\d{1,2})/(\d{4})", v)
+    m_my = re.fullmatch(r"(\d{1,2})[/.\-](\d{4})", v)
     if m_my:
         try:
             return date(int(m_my.group(2)), int(m_my.group(1)), 1)
         except ValueError:
             return None
-    value = re.sub(r"(?i)\bsept\b", "Sep", v.replace(".", ""))
+    value = re.sub(r"(?i)\bsept\b", "Sep", v.replace(".", "").replace(",", " "))
+    value = re.sub(r"(?i)^([a-zéû]+)(\d{4})$", r"\1 \2", value.strip())   # "Jan2019"
     mfr = re.match(r"(?i)^([a-zéû]+)\s+(\d{4})$", value)
     if mfr and mfr.group(1).lower() in _FR_MONTHS:
         try:
@@ -679,6 +749,14 @@ def _is_heading_line(line: Line, body_median_size: Optional[float], cfg) -> bool
     return signals >= 2 and strong_cue
 
 
+# ADR-046 legacy XY-cut guards
+COLUMN_MIN_SIDE_SHARE = 0.12
+_DATE_SEGMENT_RE = re.compile(
+    r"\b(?:19|20)\d{2}\b|\b(?:present|current|now|till date|to date|ongoing)\b|\b\d{1,2}[/.-]\d{2,4}\b",
+    re.IGNORECASE,
+)
+
+
 def _build_lines(word_records, cfg) -> List[Line]:
     """Group word_records into Line objects (Phase 0 - multi-column-safe).
 
@@ -775,6 +853,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
         # We use the x0 of the RIGHT word (column start) rather than the
         # midpoint, so clustering is robust when the left-column width varies.
         gutter_x0s: List[float] = []
+        right_text: Dict[float, List[str]] = {}
         for bk, bwrs in raw_bands.items():
             if bk[0] != pg:
                 continue
@@ -783,6 +862,14 @@ def _build_lines(word_records, cfg) -> List[Line]:
                 gap = bwrs_x[i].bbox[0] - bwrs_x[i - 1].bbox[2]
                 if gap >= min_gutter:
                     gutter_x0s.append(bwrs_x[i].bbox[0])
+                    # the band's text right of the gap, up to the next wide gap
+                    seg = [bwrs_x[i].text]
+                    for j in range(i + 1, len(bwrs_x)):
+                        if bwrs_x[j].bbox[0] - bwrs_x[j - 1].bbox[2] >= min_gutter:
+                            break
+                        seg.append(bwrs_x[j].text)
+                    right_text.setdefault(bwrs_x[i].bbox[0], []).append(" ".join(seg))
+        page_chars = sum(len(w.text) for w in page_words.get(pg, [])) or 1
 
         if not gutter_x0s:
             page_col_breaks[pg] = []
@@ -801,8 +888,22 @@ def _build_lines(word_records, cfg) -> List[Line]:
         # Break coordinate = minimum x0 of cluster (leftmost column start).
         breaks: List[float] = []
         for cl in clusters:
-            if len(cl) >= 2:
-                breaks.append(min(cl))
+            if len(cl) < 2:
+                continue
+            bp = min(cl)
+            # ADR-046: right-aligned DATES ("Jan 2019 - Present" on every entry
+            # line) repeat at the same x and formed a phantom column, so every
+            # date was read after the whole page and no entry got its dates.
+            # A real column is (a) not mostly date ranges / years and (b) holds
+            # a real share of the page's text on each side.
+            segs = [t for x in cl for t in right_text.get(x, [])]
+            datey = sum(1 for t in segs if _DATE_SEGMENT_RE.search(t) and len(t.split()) <= 7)
+            if segs and datey >= 0.6 * len(segs):
+                continue
+            right = sum(len(w.text) for w in page_words.get(pg, []) if w.bbox[0] >= bp)
+            if right < COLUMN_MIN_SIDE_SHARE * page_chars or page_chars - right < COLUMN_MIN_SIDE_SHARE * page_chars:
+                continue
+            breaks.append(bp)
         page_col_breaks[pg] = sorted(breaks)
 
     if _gutter:
@@ -956,26 +1057,72 @@ def _classify_lines(lines: List[Line], body_median_size: Optional[float], cfg) -
     return lines
 
 
+# ADR-046: an alias followed by ANY words used to open a section, so job titles
+# and body lines became headings ("Contact Center Representative" -> contact,
+# "Education Coordinator" -> education, "Experience with SQL Server" ->
+# experience). After an alias only these words (or another alias) may follow.
+_HEADING_SUFFIX_OK = {
+    "history", "summary", "details", "information", "info", "overview", "profile", "section",
+    "highlights", "background", "record", "list", "and achievements", "& achievements",
+}
+ROLE_WORDS = frozenset("""
+engineer developer manager analyst representative specialist coordinator assistant supervisor clerk accountant
+teacher nurse consultant director officer intern associate administrator technician designer architect lead head
+executive agent advisor adviser trainer instructor professor lecturer scientist researcher operator cashier driver
+chef cook attorney lawyer paralegal auditor controller president vp founder co-founder owner therapist pharmacist
+physician doctor counselor counsellor recruiter editor writer planner buyer merchandiser banker teller underwriter
+adjuster inspector mechanic electrician carpenter worker laborer labourer helper aide volunteer tutor mentor fellow
+trainee apprentice programmer tester estimator surveyor dispatcher secretary receptionist bookkeeper strategist
+partner principal chief cto ceo cfo coo cio member host server bartender stylist photographer producer
+ingenieur ingénieur développeur developpeur responsable stagiaire chargé chargée directeur directrice analyste
+technicien technicienne assistante comptable enseignant enseignante professeur consultante commercial alternant
+""".split())
+_FORMAT_CHARS_RE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
+
+
+def _norm_heading(text: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKC", str(text or "")).replace("\u00a0", " ")
+    t = _FORMAT_CHARS_RE.sub("", t)
+    return re.sub(r"\s+", " ", t).strip().lower().rstrip(":").strip()
+
+
 def _canonical_for(text: str, allow_contains: bool = False) -> Optional[str]:
     """Map a heading text to its canonical section name.
 
-    Exact alias / alias-prefix match always; with allow_contains (typography
-    HEADING lines only) also a whole-word alias contained in the heading,
-    e.g. "Technical Skills & Tools" -> skills.
+    Exact alias match; alias + an allowed suffix ("Work History Details",
+    "Education & Training"); with allow_contains (typography HEADING lines
+    only) also a whole-word alias inside a short heading that is not a job
+    title ("Technical Skills & Tools" -> skills). Text is NFKC-normalised and
+    stripped of zero-width / bidi characters first (ADR-046).
     """
-    text_l = text.strip().lower().rstrip(":").strip()
+    text_l = _norm_heading(text)
     if not text_l:
         return None
     canonical = _ALIAS_TO_CANONICAL.get(text_l)
     if canonical:
         return canonical
-    for alias, canon in _ALIAS_TO_CANONICAL.items():
-        if text_l.startswith(alias + " "):
-            return canon
-    if allow_contains and len(text_l) <= 40:
+    words = set(re.findall(r"[a-z\-]+", text_l))
+    if words & ROLE_WORDS:
+        return None   # a job title ("Education Coordinator", "Skills Trainer")
+    for alias in sorted(_ALIAS_TO_CANONICAL, key=len, reverse=True):
+        if not text_l.startswith(alias + " "):
+            continue
+        rest = text_l[len(alias) + 1:].strip()
+        if (rest in _HEADING_SUFFIX_OK or _ALIAS_TO_CANONICAL.get(rest)
+                or re.fullmatch(r"(?:&|and|/)\s*(.+)", rest) and (
+                    _ALIAS_TO_CANONICAL.get(re.sub(r"^(?:&|and|/)\s*", "", rest))
+                    or len(rest.split()) <= 3)
+                or re.fullmatch(r"\(.*\)", rest)):
+            return _ALIAS_TO_CANONICAL[alias]
+        break
+    if allow_contains and len(text_l) <= 40 and len(text_l.split()) <= 5:
         # Longest alias first so "work experience" wins over "experience".
         for alias in sorted(_ALIAS_TO_CANONICAL, key=len, reverse=True):
-            if re.search(r"\b" + re.escape(alias) + r"\b", text_l):
+            m = re.search(r"\b" + re.escape(alias) + r"\b", text_l)
+            # an alias at the START was already judged by the suffix rule above
+            # ("Requirements Analysis" is a skill line, not a heading)
+            if m and m.start() > 0:
                 return _ALIAS_TO_CANONICAL[alias]
     return None
 
@@ -1247,6 +1394,93 @@ def _segment_sections_blocks(lines: List[Line], cfg, line_pitch: Optional[float]
     return sections, rule_flags, [b.record() for b in blocks], name_text
 
 
+
+# ---- ADR-046 experience-entry helpers -------------------------------------
+_SENIORITY = {"senior", "sr", "junior", "jr", "lead", "head", "principal", "chief", "staff", "assistant",
+              "associate", "deputy", "vice", "trainee", "intern", "graduate"}
+_ORG_WORDS = {"inc", "ltd", "llc", "llp", "corp", "corporation", "company", "co", "group", "bank", "university",
+              "college", "school", "institute", "hospital", "clinic", "department", "dept", "labs", "lab",
+              "systems", "solutions", "services", "technologies", "technology", "tech", "software", "consulting",
+              "pvt", "gmbh", "sa", "sas", "sarl", "ag", "plc", "bv", "foundation", "agency", "studio", "partners",
+              "holdings", "industries", "enterprises", "international", "global", "limited", "ministry", "council",
+              "authority", "academy", "center", "centre", "restaurant", "hotel", "store", "stores", "network",
+              "media", "airlines", "motors", "pharma", "pharmaceuticals", "association", "organization",
+              "organisation", "society", "office", "firm", "county", "city", "state", "government", "army",
+              "navy", "force", "church", "district", "club", "university's"}
+_TECH_LABEL_RE = re.compile(r"^(tech(nologies|nology)?|tech stack|stack|tools( used)?|environment|languages|"
+                            r"skills used|technologies used)\s*:", re.IGNORECASE)
+_DOT_TECH_RE = re.compile(r"[·]")
+_LOCATION_RE = re.compile(r"^(?:[A-Z][\w.'\-]*\s?){1,3},\s*(?:[A-Z]{2}|" + "|".join([
+    "USA", "United States", "UK", "United Kingdom", "India", "France", "Germany", "Canada", "Australia", "Spain",
+    "Italy", "Netherlands", "Belgium", "Switzerland", "Ireland", "Singapore", "China", "Japan", "Brazil", "Mexico",
+    "Bangladesh", "Pakistan", "Nigeria", "Kenya", "South Africa", "UAE", "Morocco", "Tunisia", "Algeria", "Portugal",
+    "Poland", "Sweden", "Norway", "Denmark", "Finland", "Austria", "State"]) + r")$")
+_PLACEHOLDERS_RE = re.compile(r"\bcity\s*,\s*state\b", re.IGNORECASE)
+_ENTRY_SPLIT_RE = re.compile(r"\s*(?:\||\u2022|\u00b7|\s[\u2013\u2014-]\s|\s+at\s+|\s+@\s+)\s*")
+
+
+def _looks_like_header(text: str) -> bool:
+    t = text.strip()
+    return bool(t) and len(t.split()) <= 12 and not t.endswith((".", ";")) and not t.startswith(_BULLETS)
+
+
+def _role_score(seg: str) -> int:
+    words = set(re.findall(r"[a-z][a-z\-]*", seg.lower()))
+    return 2 * bool(words & ROLE_WORDS) + bool(words & _SENIORITY)
+
+
+def _org_score(seg: str) -> int:
+    words = set(re.findall(r"[a-z][a-z'\-]*", seg.lower()))
+    acronym = bool(re.search(r"\b[A-Z]{2,}\b", seg)) and not seg.isupper()
+    return 2 * bool(words & _ORG_WORDS) + acronym
+
+
+def _assign_role_org(pieces: List[str]):
+    """(role, org) from header pieces (lines / text around the date)."""
+    segs: List[str] = []
+    for p in pieces:
+        p = _PLACEHOLDERS_RE.sub(" ", p)
+        # anonymised datasets write the employer as the literal "Company Name"
+        p = re.sub(r"(?i)\s*\bcompany name\b\s*", " | Company Name | ", p)
+        for part in _ENTRY_SPLIT_RE.split(p):
+            part = part.strip(" ,;:|-\u2013\u2014()")
+            if not part:
+                continue
+            if _LOCATION_RE.match(part) or part.lower() in ("city, state", "remote"):
+                continue   # "Austin, TX" / "City, State"
+            if "," in part:
+                head, tail = part.split(",", 1)
+                if _LOCATION_RE.match(tail.strip()) or tail.strip().lower() in ("city, state", "remote"):
+                    part = head.strip()
+                elif _role_score(head) and not _role_score(tail):
+                    segs.extend([head.strip(), tail.strip()])
+                    continue
+                elif _role_score(tail) and not _role_score(head):
+                    segs.extend([head.strip(), tail.strip()])
+                    continue
+            if part:
+                segs.append(part)
+    if not segs:
+        return None, None
+    role = org = None
+    ranked = sorted(segs, key=lambda x: -_role_score(x))
+    if _role_score(ranked[0]) > 0:
+        role = ranked[0]
+    rest = [x for x in segs if x is not role]
+    org_c = sorted(rest, key=lambda x: -_org_score(x))
+    if org_c and _org_score(org_c[0]) > 0:
+        org = org_c[0]
+    elif rest:
+        org = rest[0] if role else (rest[0] if len(rest) == 1 and len(segs) > 1 else None)
+    if role is None and org is None:
+        # no lexical cue: the conventional "Org | Role" order
+        org = segs[0]
+        role = segs[1] if len(segs) > 1 else None
+    elif role is None and len(rest) > 1:
+        role = next((x for x in rest if x is not org), None)
+    return role, org
+
+
 _BULLETS = ('•', '-', '*', '●', '◦', '▪', '–')
 _BULLET_CHARS = '•-*●◦▪–'
 
@@ -1389,7 +1623,7 @@ def _build_content_tree(
     _body_sz: Optional[float] = sorted(_all_sz)[len(_all_sz) // 2] if _all_sz else None
 
     # Dot/bullet separator for tech lines (e.g. "Python · Django · React")
-    _DOT_TECH_RE = _re.compile(r'[·•]')
+    _DOT_TECH_RE = _re.compile(r'[·]')  # ADR-046: '•' is a bullet, not a tech separator
     # Role keywords
     _ROLE_KW = _re.compile(
         r'\b(engineer|developer|analyst|manager|lead|architect|designer|'
@@ -1488,8 +1722,10 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     # Skills
     # ------------------------------------------------------------------
-    skills_section = next((s for s in sections if s.name == "skills"), None)
-    if skills_section:
+    # ADR-046: CVs often repeat "Skills" (summary at the top, full list at the
+    # end); every skills section is read, not only the first
+    skills_sections = [s for s in sections if s.name == "skills"]
+    if skills_sections:
         current_category = "Technical Skills"
 
         def _add_skill(category: str, item: str) -> None:
@@ -1503,7 +1739,7 @@ def _build_content_tree(
             if item not in cat.items:
                 cat.items.append(item)
 
-        for sline in _section_body_lines(skills_section):
+        for sline in (l for sec in skills_sections for l in _section_body_lines(sec)):
             sline = sline.lstrip("•●◦▪*-· ").strip()
             if not sline:
                 continue
@@ -1522,8 +1758,20 @@ def _build_content_tree(
     # ------------------------------------------------------------------
     exp_lines = _sec_lines("experience")
     if exp_lines:
+        # ADR-046 rewrite. Before: an entry was created only on a date line,
+        # role/org came only from text BEFORE the date (or a bold pending line)
+        # and were assigned by position (parts[0]=org, parts[1]=role), so
+        #   * date-first layouts ("01/2008 to 02/2013" then "Title Company")
+        #     and "2019 - 2021 | Engineer, Acme" lost role and org,
+        #   * "Software Engineer, Acme Corp" gave org="Software Engineer",
+        #   * a non-bold title / org line was dropped into the previous job.
+        # Now: the 1-2 short non-bullet lines before a date line and the text
+        # after the date are candidates; role vs org is decided by a role /
+        # organisation lexicon; a date-first entry takes its header from the
+        # next non-bullet lines.
         current_entry: Optional[ExperienceEntry] = None
-        pending_header: Optional[str] = None
+        header_buf: List[Line] = []
+        awaiting = 0          # date-first entry: how many following lines may still be its header
 
         def _flush_exp() -> None:
             nonlocal current_entry
@@ -1531,83 +1779,96 @@ def _build_content_tree(
                 content.experience.append(current_entry)
                 current_entry = None
 
+        def _spill_buf(keep: int) -> List[str]:
+            """Return the last ``keep`` header candidates; older buffered lines are
+            body text of the previous entry."""
+            texts = [b.text.strip() for b in header_buf]
+            head, rest = texts[-keep:] if keep else [], texts[:-keep] if keep else texts
+            if current_entry is not None:
+                current_entry.work.extend(rest)
+            header_buf.clear()
+            return head
+
+        def _add_body(entry: ExperienceEntry, text: str, is_bullet: bool) -> None:
+            cleaned = text.lstrip(_BULLET_CHARS + " ").strip()
+            if _TECH_LABEL_RE.match(cleaned) or (_DOT_TECH_RE.search(cleaned) and len(_DOT_TECH_RE.findall(cleaned)) >= 2
+                                                and not is_bullet):
+                entry.technologies.extend(_split_tech(cleaned))
+            elif any(kw in cleaned.lower() for kw in ("achiev", "improv", "increas", "reduc", "deliver", "led ",
+                                                       "built", "drove", "scaled", "launch", "design", "develop",
+                                                       "creat")):
+                entry.achievements.append(cleaned)
+            else:
+                entry.work.append(cleaned)
+
+        # continuation lines of a wrapped section heading ("EXPERIENCE" /
+        # "PROFESSIONNELLE") are not entry headers
+        _exp_l1 = [sec for sec in sections if sec.name == "experience" and getattr(sec, "level", 1) == 1]
+        _exp_heading_words = {w.lower() for sec in _exp_l1 for w in (sec.heading or "").split()}
+
         for ln in exp_lines:
             text = ln.text.strip()
             if not text:
                 continue
-
-            date_info = _extract_date(text)
-
-            # --- entry header detection ---
-            # A line starts a new entry when:
-            # (a) It is classified HEADING or has bold/size cue, OR
-            # (b) It is non-bullet and followed by a date-only line, OR
-            # (c) It contains role keywords and is short (<= 80 chars)
-            is_hdr = _is_entry_header(ln, _body_sz)
+            if not content.experience and current_entry is None and not header_buf and (
+                    all(w.lower() in _exp_heading_words for w in text.split())
+                    or any(_canonical_for(f"{sec.heading or ''} {text}") == "experience" for sec in _exp_l1)):
+                continue
             is_bullet = text.startswith(_BULLETS)
-            is_tech_line = bool(_re.search(
-                r'\b(tech|stack|language|framework|tool)s?\b', text, _re.IGNORECASE
-            )) or bool(_DOT_TECH_RE.search(text))
+            date_info = None if is_bullet else _extract_date(text)
 
-            if date_info and not is_bullet:
-                # This line contains a date range → potentially the header+date line
+            if date_info:
                 start_iso, end_iso, is_present, raw_date = date_info
-                before_date = text[:text.find(raw_date)].strip().rstrip("|,–—-").strip()
-                if not before_date and pending_header:
-                    before_date = pending_header
-                pending_header = None
+                pos = text.find(raw_date)
+                before = text[:pos].strip(" |,;:\u2013\u2014-()")
+                after = text[pos + len(raw_date):].strip(" |,;:\u2013\u2014-()")
+                # header lines directly above (a short title / company line)
+                buf_lines = [b for b in header_buf if _looks_like_header(b.text)]
+                keep = min(2, len(buf_lines)) if (len(header_buf) <= 3 or buf_lines) else 0
+                if current_entry is not None and awaiting:
+                    keep = 0
+                head = _spill_buf(keep) if keep else _spill_buf(0)
+                _flush_exp()
+                pieces = head + [p for p in (before, after) if p]
+                role, org = _assign_role_org(pieces)
+                current_entry = ExperienceEntry(org=org, role=role, start=start_iso, end=end_iso,
+                                                is_present=is_present)
+                awaiting = 2 if not (role and org) else 0
+                continue
 
-                parts = [p.strip() for p in _re.split(r"\s*[|,–—]\s+|\s+at\s+", before_date) if p.strip()]
-                _flush_exp()
-                current_entry = ExperienceEntry(
-                    org=parts[0] if parts else None,
-                    role=parts[1] if len(parts) > 1 else None,
-                    start=start_iso,
-                    end=end_iso,
-                    is_present=is_present,
-                )
-            elif _is_date_only(text) and current_entry is None and pending_header:
-                # Date-only line binding to preceding header
-                date_info2 = _extract_date(text)
-                if date_info2:
-                    start_iso, end_iso, is_present, _ = date_info2
-                    _flush_exp()
-                    org_role = pending_header
-                    parts = [p.strip() for p in _re.split(r"\s*[|,–—]\s+|\s+at\s+", org_role) if p.strip()]
-                    current_entry = ExperienceEntry(
-                        org=parts[0] if parts else None,
-                        role=parts[1] if len(parts) > 1 else None,
-                        start=start_iso,
-                        end=end_iso,
-                        is_present=is_present,
-                    )
-                    pending_header = None
-            elif is_hdr and not date_info:
-                # Header line without a date → remember as pending
-                _flush_exp()
-                pending_header = text
+            if is_bullet:
+                awaiting = 0
+                if header_buf and current_entry is not None:
+                    for b in header_buf:
+                        current_entry.work.append(b.text.strip())
+                    header_buf.clear()
+                if current_entry is not None:
+                    _add_body(current_entry, text, True)
+                continue
+
+            # non-bullet, no date
+            if current_entry is not None and awaiting and _looks_like_header(text):
+                role, org = _assign_role_org([text])
+                if role and not current_entry.role:
+                    current_entry.role = role
+                    role = None
+                if org and not current_entry.org:
+                    current_entry.org = org
+                elif not current_entry.org and role:
+                    current_entry.org = role
+                awaiting -= 1
+                if current_entry.role and current_entry.org:
+                    awaiting = 0
+                continue
+            awaiting = 0
+            if _looks_like_header(text):
+                header_buf.append(ln)
+                if len(header_buf) > 3 and current_entry is not None:
+                    current_entry.work.append(header_buf.pop(0).text.strip())
             elif current_entry is not None:
-                if is_tech_line:
-                    current_entry.technologies.extend(_split_tech(text))
-                elif is_bullet:
-                    action_kws = ["achiev", "improv", "increas", "reduc",
-                                  "deliver", "led", "built", "drove", "scaled",
-                                  "launch", "design", "develop", "creat"]
-                    cleaned = text.lstrip(_BULLET_CHARS + " ").strip()
-                    if any(kw in cleaned.lower() for kw in action_kws):
-                        current_entry.achievements.append(cleaned)
-                    else:
-                        current_entry.work.append(cleaned)
-                else:
-                    # Non-bullet body line: could be role continuation or work
-                    if not current_entry.role and _ROLE_KW.search(text):
-                        current_entry.role = text
-                    else:
-                        current_entry.work.append(text)
-            else:
-                # Still before first entry header
-                pending_header = text
-
+                _add_body(current_entry, text, False)
+        if header_buf and current_entry is not None:
+            current_entry.work.extend(b.text.strip() for b in header_buf)
         _flush_exp()
 
     # ------------------------------------------------------------------
@@ -1701,6 +1962,17 @@ def _build_content_tree(
                 content.education.append(current_edu)
                 current_edu = None
 
+        def _edu_parts(raw_text: str, date_raw):
+            # strip the date range / graduation year and split on strong separators
+            t = raw_text.replace(date_raw, " ") if date_raw else raw_text
+            t = _EDU_DATE_STRIP_RE.sub(" ", t)
+            parts = [_strip_unbalanced(p.strip(" ,;:|-\u2013\u2014\u00b7")) for p in _EDU_SPLIT_RE.split(t)]
+            return [p for p in parts if p and _re.search(r"[^\W\d_]", p)]
+
+        def _edu_year(raw_text: str):
+            ys = _EDU_YEAR_RE.findall(raw_text)
+            return f"{ys[-1]}-01-01" if ys else None
+
         for ln in edu_lines:
             text = ln.text.strip()
             if not text:
@@ -1714,22 +1986,37 @@ def _build_content_tree(
 
             date_info = _extract_date(text)
             score_m = _SCORE_RE.search(text)
+            parts = _edu_parts(text, date_info[3] if date_info else None)
+            inst_p = next((p for p in parts if _EDU_INST_RE.search(p)), None)
+            deg_p = next((p for p in parts if p is not inst_p and _EDU_DEGREE_RE.search(p)), None)
 
-            if _is_entry_header(ln, _body_sz) or (current_edu is None and not is_bullet):
+            # A new entry starts on an entry header, on the first line, or when the
+            # current entry already has both parts and this line names a new
+            # institution / degree (ADR-046: degree-first layouts were stored with
+            # the degree as institution and the institution dropped).
+            new_entry = _is_entry_header(ln, _body_sz) or current_edu is None
+            if (not new_entry and current_edu.degree and current_edu.institution
+                    and (inst_p or deg_p) and not date_info and not score_m):
+                new_entry = True
+
+            if new_entry:
                 _flush_edu()
-                # Parse institution | degree on this line
-                parts_pipe = [p.strip() for p in text.split("|")]
-                if len(parts_pipe) >= 2:
-                    institution = parts_pipe[0].rstrip(",")
-                    degree = parts_pipe[1]
+                rest = [p for p in parts if p is not inst_p and p is not deg_p]
+                if inst_p or deg_p:
+                    institution = inst_p or (rest[0] if rest else "")
+                    degree = deg_p
+                elif len(parts) >= 2:
+                    institution, degree = parts[0], parts[1]
                 else:
-                    institution = text
+                    institution = parts[0] if parts else text
                     degree = None
                 start_iso = end_iso = None
                 if date_info:
                     start_iso, end_iso, _, _ = date_info
+                else:
+                    end_iso = _edu_year(text)
                 current_edu = EducationEntry(
-                    institution=institution,
+                    institution=institution or "",
                     degree=degree,
                     start=start_iso,
                     end=end_iso,
@@ -1740,10 +2027,24 @@ def _build_content_tree(
                     start_iso, end_iso, _, _ = date_info
                     current_edu.start = start_iso
                     current_edu.end = end_iso
+                elif not date_info and not current_edu.end and _edu_year(text):
+                    current_edu.end = _edu_year(text)
                 if score_m and not current_edu.score:
                     current_edu.score = score_m.group(2)
-                if not current_edu.degree and text and not date_info:
-                    current_edu.degree = text
+                cur_inst_is_degree = bool(current_edu.institution) and bool(
+                    _EDU_DEGREE_RE.search(current_edu.institution)) and not _EDU_INST_RE.search(current_edu.institution)
+                if inst_p and (not current_edu.institution or cur_inst_is_degree):
+                    if cur_inst_is_degree and not current_edu.degree:
+                        current_edu.degree = current_edu.institution
+                    current_edu.institution = inst_p
+                    if deg_p and not current_edu.degree:
+                        current_edu.degree = deg_p
+                elif not current_edu.degree and parts and not score_m:
+                    cand = deg_p or parts[0]
+                    if cand != current_edu.institution:
+                        current_edu.degree = cand
+                elif not current_edu.institution and parts:
+                    current_edu.institution = inst_p or parts[0]
         _flush_edu()
 
     # ------------------------------------------------------------------
@@ -2389,16 +2690,24 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
 
     # Handle standalone "Present" as end date for most recent interval
     present_pattern = re.compile(r"\bpresent\b", re.IGNORECASE)
-    for m in present_pattern.finditer(clean_text):
-        m_start = m.start()
-        # Find the most recent date interval before this "Present"
-        preceding_intervals = [
-            (di, idx) for idx, di in enumerate(date_intervals)
-            if clean_text.find(di.raw_text, 0, m_start) != -1
-        ]
-        if preceding_intervals and as_of_date:
-            preceding_intervals.sort(key=lambda x: clean_text.find(x[0].raw_text, 0, m_start))
-            di, _ = preceding_intervals[-1]
+    # ADR-046: one find() per interval (was one per interval per "present",
+    # plus a re-sort: super-quadratic, a 51 KB text took > 40 s)
+    import bisect
+    iv_pos = []
+    for idx, di in enumerate(date_intervals):
+        pos = clean_text.find(di.raw_text) if di.raw_text else -1
+        if pos != -1:
+            iv_pos.append((pos + len(di.raw_text), pos, idx))
+    iv_pos.sort()
+    ends = [e for e, _, _ in iv_pos]
+    if as_of_date and iv_pos:
+        for m in present_pattern.finditer(clean_text):
+            k = bisect.bisect_right(ends, m.start())
+            if k == 0:
+                continue
+            # most recent interval that ends before this "Present" (by start position)
+            _, _, idx = max(iv_pos[:k], key=lambda t: t[1]) if k < 64 else max(iv_pos[k - 64:k], key=lambda t: t[1])
+            di = date_intervals[idx]
             if di.end is None:  # Only set if not already set by range
                 di.end = as_of_date
                 di.is_present = True

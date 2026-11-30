@@ -75,8 +75,9 @@ def _extract_text_words(page: pymupdf.Page, pno: int, doc) -> List[dict]:
     words: List[dict] = []
     # rawdict = dict + per-character boxes ("chars" instead of "text")
     d = page.get_text("rawdict")
-    ocgs = doc.get_ocgs() or []
-    ocg_off = {o.id for o in ocgs if not o.is_on}
+    # get_ocgs() is {xref: {"on": bool, ...}} (it used to be read as objects with
+    # .is_on, which raised on EVERY layered PDF and dropped the whole text layer).
+    # Text in an OFF layer is not extracted by MuPDF at all; raw_layer.py finds it.
     for block in d.get("blocks", []):
         if block.get("type") != 0:
             continue
@@ -125,9 +126,5 @@ def _extract_text_words(page: pymupdf.Page, pno: int, doc) -> List[dict]:
                         "alpha": alpha,
                         "hidden_layer": False,
                     }
-                    if span.get("ocg") in ocg_off:
-                        w["hidden_layer"] = True
-                        w["flags"].append("HIDDEN_LAYER")
-                        flags_append(w, "HIDDEN_LAYER", "text in hidden optional-content layer", "high")
                     words.append(w)
     return words

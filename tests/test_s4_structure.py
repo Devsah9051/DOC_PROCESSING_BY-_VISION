@@ -349,9 +349,10 @@ def test_r5_unknown_section():
     Unknown headings are not treated as sections; content flows to previous section
     or is ignored. This prevents false R5 flags on normal resume content like names.
     """
-    text = "Hobbies\nReading, hiking\n"
+    # ("Hobbies" became an interests alias in ADR-046; use a heading that is none)
+    text = "Trivia\nReading, hiking\n"
     records = [
-        _wr("w1", "Hobbies", [72, 100, 130, 116]),
+        _wr("w1", "Trivia", [72, 100, 130, 116]),
         _wr("w2", "Reading", [72, 120, 130, 136]),
         _wr("w3", "hiking", [135, 120, 180, 136]),
     ]
