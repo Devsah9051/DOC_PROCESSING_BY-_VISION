@@ -273,3 +273,15 @@ def javascript_pdf() -> bytes:
     doc.save(buf, deflate=True)
     doc.close()
     return buf.getvalue()
+
+
+# ---- ADR-041 Phase 0.1: prove the dev DB is untouched by the test run ----
+_DEV_DB_SNAPSHOT = {}
+
+
+def pytest_sessionstart(session):
+    from tests.dev_db_snapshot import dev_database_url, snapshot
+    url = dev_database_url()
+    if url:
+        _DEV_DB_SNAPSHOT["url"] = url
+        _DEV_DB_SNAPSHOT["before"] = snapshot(url)

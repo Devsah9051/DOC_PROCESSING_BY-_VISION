@@ -1,0 +1,102 @@
+[
+  {
+    "id": "eval_00",
+    "template": "single",
+    "lang": "en"
+  },
+  {
+    "id": "eval_01",
+    "template": "sidebar",
+    "lang": "fr"
+  },
+  {
+    "id": "eval_02",
+    "template": "two_col",
+    "lang": "en"
+  },
+  {
+    "id": "eval_03",
+    "template": "letter_spaced",
+    "lang": "en"
+  },
+  {
+    "id": "eval_04",
+    "template": "icons",
+    "lang": "fr"
+  },
+  {
+    "id": "eval_05",
+    "template": "table",
+    "lang": "en"
+  },
+  {
+    "id": "eval_06",
+    "template": "wrapped",
+    "lang": "en"
+  },
+  {
+    "id": "eval_07",
+    "template": "multipage",
+    "lang": "fr"
+  },
+  {
+    "id": "eval_08",
+    "template": "subsections",
+    "lang": "en"
+  },
+  {
+    "id": "eval_09",
+    "template": "single",
+    "lang": "en"
+  },
+  {
+    "id": "eval_10",
+    "template": "single",
+    "lang": "fr"
+  },
+  {
+    "id": "eval_11",
+    "template": "sidebar",
+    "lang": "en"
+  },
+  {
+    "id": "eval_12",
+    "template": "two_col",
+    "lang": "en"
+  },
+  {
+    "id": "eval_13",
+    "template": "letter_spaced",
+    "lang": "fr"
+  },
+  {
+    "id": "eval_14",
+    "template": "icons",
+    "lang": "en"
+  },
+  {
+    "id": "eval_15",
+    "template": "table",
+    "lang": "en"
+  },
+  {
+    "id": "eval_16",
+    "template": "wrapped",
+    "lang": "fr"
+  },
+  {
+    "id": "eval_17",
+    "template": "multipage",
+    "lang": "en"
+  },
+  {
+    "id": "eval_18",
+    "template": "subsections",
+    "lang": "en"
+  },
+  {
+    "id": "eval_19",
+    "template": "single",
+    "lang": "fr"
+  }
+]

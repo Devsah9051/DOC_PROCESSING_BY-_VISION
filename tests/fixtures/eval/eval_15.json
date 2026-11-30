@@ -1,0 +1,76 @@
+{
+  "id": "eval_15",
+  "template": "table",
+  "lang": "en",
+  "name": "Victor Rousseau",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFILE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Lumen Analytics | Machine Learning Engineer | Aug 2022 - Present",
+      "last_line": "- Built REST APIs"
+    },
+    {
+      "label": "education",
+      "heading": "EDUCATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Universite de Lyon | MSc Computer Science 2013 - 2016",
+      "last_line": "Universite de Lyon | MSc Computer Science 2013 - 2016"
+    },
+    {
+      "label": "skills",
+      "heading": "SKILLS",
+      "level": 1,
+      "page": 0,
+      "first_line": "TypeScript, Kubernetes, Git, Linux, React",
+      "last_line": "TypeScript, Kubernetes, Git, Linux, React"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Lumen Analytics",
+      "role": "Machine Learning Engineer",
+      "start": "2022-08-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Atlas Logistics",
+      "role": "Software Engineer",
+      "start": "2020-08-01",
+      "end": "2022-07-01",
+      "is_present": false
+    },
+    {
+      "section": "experience",
+      "org": "Vertex Energy",
+      "role": "Data Analyst",
+      "start": "2017-04-01",
+      "end": "2020-05-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Universite de Lyon",
+      "role": "MSc Computer Science",
+      "start": "2013-01-01",
+      "end": "2016-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "victor.rousseau@example.org",
+  "phone": "+33 6 48 72 77 96"
+}

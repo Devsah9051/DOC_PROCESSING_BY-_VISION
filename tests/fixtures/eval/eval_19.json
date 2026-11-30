@@ -1,0 +1,76 @@
+{
+  "id": "eval_19",
+  "template": "single",
+  "lang": "fr",
+  "name": "Noah Garnier",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFIL",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE PROFESSIONNELLE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Helios Software | Analyste de Donnees 07/2022 - Present",
+      "last_line": "- Designed cloud migration"
+    },
+    {
+      "label": "education",
+      "heading": "FORMATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Politecnico di Torino | MEng Electrical Engineering 2011 - 2014",
+      "last_line": "Politecnico di Torino | MEng Electrical Engineering 2011 - 2014"
+    },
+    {
+      "label": "skills",
+      "heading": "COMPETENCES",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS, Linux, Docker, TypeScript, SQL",
+      "last_line": "AWS, Linux, Docker, TypeScript, SQL"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Helios Software",
+      "role": "Analyste de Donnees",
+      "start": "2022-07-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Northwind Labs",
+      "role": "Developpeur Backend",
+      "start": "2021-05-01",
+      "end": "2022-02-01",
+      "is_present": false
+    },
+    {
+      "section": "experience",
+      "org": "Acme Robotics",
+      "role": "Chef de Projet",
+      "start": "2020-03-01",
+      "end": "2021-08-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Politecnico di Torino",
+      "role": "MEng Electrical Engineering",
+      "start": "2011-01-01",
+      "end": "2014-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "noah.garnier@example.org",
+  "phone": "+33 6 52 37 22 40"
+}

@@ -236,11 +236,9 @@ def test_log_flush_failure_fails_closed(clean_pdf, monkeypatch):
 # =====================================================================
 
 def _db_url():
-    from app.db import database_url
-    try:
-        return database_url()
-    except Exception:
-        return os.environ.get("DATABASE_URL")
+    # ADR-041 Phase 0.1: TEST_DATABASE_URL only (skip if unset, fail unless *_test)
+    from tests.pg_guard import test_database_url
+    return test_database_url()
 
 
 def _reachable(url) -> bool:

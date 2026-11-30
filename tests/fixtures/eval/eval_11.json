@@ -1,0 +1,76 @@
+{
+  "id": "eval_11",
+  "template": "sidebar",
+  "lang": "en",
+  "name": "Hugo Petrov",
+  "sections": [
+    {
+      "label": "skills",
+      "heading": "SKILLS",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS",
+      "last_line": "SQL"
+    },
+    {
+      "label": "certifications",
+      "heading": "CERTIFICATIONS",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS Practitioner 2022",
+      "last_line": "AWS Practitioner 2022"
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Acme Robotics | Project Manager 2023 - Present",
+      "last_line": "- Designed cloud migration"
+    },
+    {
+      "label": "education",
+      "heading": "EDUCATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Technical University of Delft | BSc Mathematics 2015 - 2018",
+      "last_line": "Technical University of Delft | BSc Mathematics 2015 - 2018"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Acme Robotics",
+      "role": "Project Manager",
+      "start": "2023-01-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Blue Harbor Bank",
+      "role": "QA Engineer",
+      "start": "2020-01-01",
+      "end": "2023-01-01",
+      "is_present": false
+    },
+    {
+      "section": "experience",
+      "org": "Orion Systems",
+      "role": "DevOps Engineer",
+      "start": "2019-01-01",
+      "end": "2020-01-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Technical University of Delft",
+      "role": "BSc Mathematics",
+      "start": "2015-01-01",
+      "end": "2018-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "hugo.petrov@example.org",
+  "phone": "+33 6 42 13 63 32"
+}

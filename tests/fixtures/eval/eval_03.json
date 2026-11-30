@@ -1,0 +1,76 @@
+{
+  "id": "eval_03",
+  "template": "letter_spaced",
+  "lang": "en",
+  "name": "Karim Okafor",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFILE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Orion Systems | Project Manager Jun 2021 - Present",
+      "last_line": "- Built REST APIs"
+    },
+    {
+      "label": "education",
+      "heading": "EDUCATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "University of Leeds | Licence Informatique 2013 - 2016",
+      "last_line": "University of Leeds | Licence Informatique 2013 - 2016"
+    },
+    {
+      "label": "skills",
+      "heading": "SKILLS",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS, Linux, Git, Docker, Python",
+      "last_line": "AWS, Linux, Git, Docker, Python"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Orion Systems",
+      "role": "Project Manager",
+      "start": "2021-06-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Cedar Health",
+      "role": "QA Engineer",
+      "start": "2018-08-01",
+      "end": "2021-09-01",
+      "is_present": false
+    },
+    {
+      "section": "experience",
+      "org": "Lumen Analytics",
+      "role": "DevOps Engineer",
+      "start": "2016-10-01",
+      "end": "2018-09-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "University of Leeds",
+      "role": "Licence Informatique",
+      "start": "2013-01-01",
+      "end": "2016-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "karim.okafor@example.org",
+  "phone": "+33 6 81 56 38 69"
+}

@@ -1,0 +1,68 @@
+{
+  "id": "eval_10",
+  "template": "single",
+  "lang": "fr",
+  "name": "Clara Duval",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFIL",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE PROFESSIONNELLE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Northwind Labs | Ingenieur DevOps 12/2022 - Present",
+      "last_line": "- Designed test suites"
+    },
+    {
+      "label": "education",
+      "heading": "FORMATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Universite de Lyon | MSc Computer Science 2014 - 2017",
+      "last_line": "Universite de Lyon | MSc Computer Science 2014 - 2017"
+    },
+    {
+      "label": "skills",
+      "heading": "COMPETENCES",
+      "level": 1,
+      "page": 0,
+      "first_line": "TypeScript, Git, Linux, Java, AWS",
+      "last_line": "TypeScript, Git, Linux, Java, AWS"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Northwind Labs",
+      "role": "Ingenieur DevOps",
+      "start": "2022-12-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Acme Robotics",
+      "role": "Consultant Data",
+      "start": "2019-09-01",
+      "end": "2022-11-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Universite de Lyon",
+      "role": "MSc Computer Science",
+      "start": "2014-01-01",
+      "end": "2017-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "clara.duval@example.org",
+  "phone": "+33 6 87 41 78 20"
+}

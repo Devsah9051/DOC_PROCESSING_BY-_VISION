@@ -1,0 +1,68 @@
+{
+  "id": "eval_04",
+  "template": "icons",
+  "lang": "fr",
+  "name": "Julia Lindqvist",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFIL",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE PROFESSIONNELLE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Cedar Health | Ingenieur DevOps 12/2023 - Present",
+      "last_line": "- Built REST APIs"
+    },
+    {
+      "label": "education",
+      "heading": "FORMATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Politecnico di Torino | MEng Electrical Engineering 2014 - 2017",
+      "last_line": "Politecnico di Torino | MEng Electrical Engineering 2014 - 2017"
+    },
+    {
+      "label": "skills",
+      "heading": "COMPETENCES",
+      "level": 1,
+      "page": 0,
+      "first_line": "Linux, Docker, Git, SQL, React",
+      "last_line": "Linux, Docker, Git, SQL, React"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Cedar Health",
+      "role": "Ingenieur DevOps",
+      "start": "2023-12-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Lumen Analytics",
+      "role": "Consultant Data",
+      "start": "2022-09-01",
+      "end": "2023-04-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Politecnico di Torino",
+      "role": "MEng Electrical Engineering",
+      "start": "2014-01-01",
+      "end": "2017-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "julia.lindqvist@example.org",
+  "phone": "+33 6 23 88 79 98"
+}

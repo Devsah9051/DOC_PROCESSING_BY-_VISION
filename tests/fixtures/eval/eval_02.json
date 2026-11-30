@@ -1,0 +1,68 @@
+{
+  "id": "eval_02",
+  "template": "two_col",
+  "lang": "en",
+  "name": "Sofia Brennan",
+  "sections": [
+    {
+      "label": "skills",
+      "heading": "SKILLS",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS",
+      "last_line": "Docker"
+    },
+    {
+      "label": "certifications",
+      "heading": "CERTIFICATIONS",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS Practitioner 2022",
+      "last_line": "AWS Practitioner 2022"
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Blue Harbor Bank | Backend Developer 2021 - Present",
+      "last_line": "- Led REST APIs"
+    },
+    {
+      "label": "education",
+      "heading": "EDUCATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Ecole Centrale Nantes | Master Informatique 2012 - 2015",
+      "last_line": "Ecole Centrale Nantes | Master Informatique 2012 - 2015"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Blue Harbor Bank",
+      "role": "Backend Developer",
+      "start": "2021-01-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Orion Systems",
+      "role": "Project Manager",
+      "start": "2020-01-01",
+      "end": "2021-01-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Ecole Centrale Nantes",
+      "role": "Master Informatique",
+      "start": "2012-01-01",
+      "end": "2015-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "sofia.brennan@example.org",
+  "phone": "+33 6 38 28 26 45"
+}

@@ -1,0 +1,76 @@
+{
+  "id": "eval_09",
+  "template": "single",
+  "lang": "en",
+  "name": "Omar Castell",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFILE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Helios Software | Data Analyst Jan 2023 - Present",
+      "last_line": "- Designed cloud migration"
+    },
+    {
+      "label": "education",
+      "heading": "EDUCATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Politecnico di Torino | MEng Electrical Engineering 2013 - 2016",
+      "last_line": "Politecnico di Torino | MEng Electrical Engineering 2013 - 2016"
+    },
+    {
+      "label": "skills",
+      "heading": "SKILLS",
+      "level": 1,
+      "page": 0,
+      "first_line": "AWS, SQL, Docker, Java, Linux",
+      "last_line": "AWS, SQL, Docker, Java, Linux"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Helios Software",
+      "role": "Data Analyst",
+      "start": "2023-01-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Northwind Labs",
+      "role": "Backend Developer",
+      "start": "2020-02-01",
+      "end": "2023-11-01",
+      "is_present": false
+    },
+    {
+      "section": "experience",
+      "org": "Acme Robotics",
+      "role": "Project Manager",
+      "start": "2017-12-01",
+      "end": "2020-02-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Politecnico di Torino",
+      "role": "MEng Electrical Engineering",
+      "start": "2013-01-01",
+      "end": "2016-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "omar.castell@example.org",
+  "phone": "+33 6 11 72 19 76"
+}

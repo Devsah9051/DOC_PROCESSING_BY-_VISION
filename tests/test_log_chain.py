@@ -11,10 +11,9 @@ from app.log import append_log, get_log_chain, verify_chain, _ensure_log_table
 
 @pytest.fixture
 def db_url():
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        pytest.skip("DATABASE_URL not set; skipping Postgres-backed log tests")
-    return url
+    # ADR-041 Phase 0.1: TEST_DATABASE_URL only (skip if unset, fail unless *_test)
+    from tests.pg_guard import test_database_url
+    return test_database_url()
 
 
 @pytest.fixture(autouse=True)

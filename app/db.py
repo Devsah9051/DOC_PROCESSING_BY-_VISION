@@ -12,8 +12,19 @@ from pathlib import Path
 _pool: Optional[ConnectionPool] = None
 
 
+def _under_pytest() -> bool:
+    import sys
+    return "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
 def _load_env_file():
-    """Load key-value pairs from .env file into os.environ if not already present."""
+    """Load key-value pairs from .env file into os.environ if not already present.
+
+    No-op under pytest (ADR-041 Phase 0.1): tests must never pick up the dev
+    DATABASE_URL from .env. Postgres tests use TEST_DATABASE_URL only.
+    """
+    if _under_pytest():
+        return
     root_env = Path(__file__).resolve().parent.parent / ".env"
     if root_env.exists():
         try:

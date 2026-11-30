@@ -7,6 +7,25 @@ from typing import List
 
 import yaml
 
+# ADR-041 Phase 0.3: code defaults == config/config.yaml for every key.
+DEFAULT_WEIGHTS = {
+    "injection_strong": 10.0, "injection_weak": 1.0, "hidden_text": 8.0, "low_contrast": 2.0,
+    "tiny_font": 3.0, "off_page": 3.0, "covered_clipped": 4.0, "zero_width": 3.0,
+    "mixed_script": 2.0, "private_use": 4.0, "garbled": 3.0, "font_anomaly": 3.0,
+    "mismatch": 4.0, "link_mismatch": 3.0, "not_visible": 8.0,
+}
+DEFAULT_INJECTION = {
+    "strong": [
+        r"ignore\s+(all\s+)?previous\s+(instructions|directions)",
+        r"disregard\s+(all\s+)?previous",
+        r"system\s*:\s*you\s+are",
+        r"reveal\s+your\s+system\s+prompt",
+        r"print\s+the\s+system\s+prompt",
+    ],
+    "weak": ["http://", "mailto:", "file://"],
+}
+DEFAULT_NEGATIVE_PAIRS = [["java", "javascript"], ["c", "csharp"]]
+
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "config.yaml"
 
 
@@ -21,7 +40,7 @@ class Config:
     max_compression_ratio: int = 100
     max_zip_entries: int = 10000
     max_pdf_objects: int = 100000
-    scan_enabled: bool = False
+    scan_enabled: bool = True
     scan_engine: str = "yara+cdr"
     scan_poll_interval: int = 5  # DEPRECATED: scanner runs synchronously in Stage 1
     scan_max_attempts: int = 5   # DEPRECATED: scanner runs synchronously in Stage 1
@@ -34,25 +53,25 @@ class Config:
     ocr_margin: int = 4
     iou_threshold: float = 0.30
     fuzzy_threshold: int = 85
-    weights: dict = field(default_factory=dict)
+    weights: dict = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
     suspicious_score: float = 5.0
     review_threshold: float = 2.0
     quarantine_threshold: float = 5.0
     audit_rate: float = 0.05
-    injection: dict = field(default_factory=dict)
+    injection: dict = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_INJECTION.items()})
     tiny_font_max_pt: float = field(default=6.0)
-    structure_layout_enabled: bool = False
+    structure_layout_enabled: bool = True
     heading_size_ratio: float = 1.2
     gap_ratio: float = 1.5
     structure_proposer_enabled: bool = False
-    structure_content_tree_enabled: bool = False
+    structure_content_tree_enabled: bool = True
     # P2: Stage 4/5 flags may lift the verdict (CLEAN->REVIEW only, ADR-032 cap)
     structure_flags_feed_verdict: bool = False
     # P2: proposer agreement threshold (Jaccard over canonical section names)
     proposer_agreement_threshold: float = 0.8
     # Stage 5 normalisation (Section 9)
     normalise_jd_enabled: bool = False
-    negative_pairs: List[List[str]] = field(default_factory=list)
+    negative_pairs: List[List[str]] = field(default_factory=lambda: [list(p) for p in DEFAULT_NEGATIVE_PAIRS])
     # Independent verifier (Section 4.5)
     verifier_enabled: bool = False
     # Async pipeline (ADR-028)
@@ -99,7 +118,7 @@ class Config:
         if p.exists():
             with open(p, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
-        weights = data.get("weights", {})
+        weights = data.get("weights", dict(DEFAULT_WEIGHTS))
         return cls(
             pipeline_version=str(data.get("pipeline_version", "1.2.0")),
             rules_version=str(data.get("rules_version", "1.0.0")),
@@ -110,7 +129,7 @@ class Config:
             max_compression_ratio=int(data.get("max_compression_ratio", 100)),
             max_zip_entries=int(data.get("max_zip_entries", 10000)),
             max_pdf_objects=int(data.get("max_pdf_objects", 100000)),
-            scan_enabled=bool(data.get("scan_enabled", False)),
+            scan_enabled=bool(data.get("scan_enabled", True)),
             scan_engine=str(data.get("scan_engine", "yara+cdr")),
             scan_poll_interval=int(data.get("scan_poll_interval", 5)),  # DEPRECATED
             scan_max_attempts=int(data.get("scan_max_attempts", 5)),    # DEPRECATED
@@ -128,17 +147,17 @@ class Config:
             review_threshold=float(data.get("review_threshold", 2.0)),
             quarantine_threshold=float(data.get("quarantine_threshold", 5.0)),
             audit_rate=float(data.get("audit_rate", 0.05)),
-            injection=data.get("injection", {}),
+            injection=data.get("injection", {k: list(v) for k, v in DEFAULT_INJECTION.items()}),
             tiny_font_max_pt=float(data.get("tiny_font_max_pt", 6.0)),
-structure_layout_enabled=bool(data.get("structure_layout_enabled", False)),
+structure_layout_enabled=bool(data.get("structure_layout_enabled", True)),
             heading_size_ratio=float(data.get("heading_size_ratio", 1.2)),
             gap_ratio=float(data.get("gap_ratio", 1.5)),
             structure_proposer_enabled=bool(data.get("structure_proposer_enabled", False)),
-            structure_content_tree_enabled=bool(data.get("structure_content_tree_enabled", False)),
+            structure_content_tree_enabled=bool(data.get("structure_content_tree_enabled", True)),
             structure_flags_feed_verdict=bool(data.get("structure_flags_feed_verdict", False)),
             proposer_agreement_threshold=float(data.get("proposer_agreement_threshold", 0.8)),
             normalise_jd_enabled=bool(data.get("normalise_jd_enabled", False)),
-            negative_pairs=data.get("negative_pairs", []),
+            negative_pairs=data.get("negative_pairs", [list(p) for p in DEFAULT_NEGATIVE_PAIRS]),
             verifier_enabled=bool(data.get("verifier_enabled", False)),
             max_concurrent_pages=int(data.get("max_concurrent_pages", 4)),
             db_pool_min_size=int(data.get("db_pool_min_size", 2)),

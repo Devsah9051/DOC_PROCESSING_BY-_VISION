@@ -26,11 +26,19 @@ dependencies = [
     "prometheus-client>=0.20.0",
     "opentelemetry-api>=1.25.0",
     "opentelemetry-sdk>=1.25.0",
+    "pikepdf>=10.18.3",
+    "yara-python>=4.5.4",
+    "defusedxml>=0.7.1",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
     "no_stress: bypass stub_db fixture for tests that don't need DB stubbing",
-    "postgres: needs a reachable PostgreSQL (DATABASE_URL); skipped otherwise; runs in a throwaway schema",
+    "postgres: needs TEST_DATABASE_URL (database name must end in _test); skipped when unset; runs in a throwaway schema",
 ]
+
+[tool.uv]
+# ADR-041 Phase 0.2: declaring pikepdf/yara-python/defusedxml must not upgrade
+# anything else; lxml (pikepdf dependency) stays at the installed version.
+constraint-dependencies = ["lxml==6.1.3"]

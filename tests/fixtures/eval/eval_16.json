@@ -1,0 +1,68 @@
+{
+  "id": "eval_16",
+  "template": "wrapped",
+  "lang": "fr",
+  "name": "Lucia Albescu",
+  "sections": [
+    {
+      "label": "summary",
+      "heading": "PROFIL",
+      "level": 1,
+      "page": 0,
+      "first_line": "Engineer focused on reliable data systems.",
+      "last_line": "Engineer focused on reliable data systems."
+    },
+    {
+      "label": "experience",
+      "heading": "EXPERIENCE PROFESSIONNELLE",
+      "level": 1,
+      "page": 0,
+      "first_line": "Atlas Logistics | Ingenieur DevOps 09/2022 - Present",
+      "last_line": "- Automated REST APIs"
+    },
+    {
+      "label": "education",
+      "heading": "FORMATION",
+      "level": 1,
+      "page": 0,
+      "first_line": "Technical University of Delft | BSc Mathematics 2014 - 2017",
+      "last_line": "Technical University of Delft | BSc Mathematics 2014 - 2017"
+    },
+    {
+      "label": "skills",
+      "heading": "COMPETENCES",
+      "level": 1,
+      "page": 0,
+      "first_line": "SQL, Java, React, Docker, Python",
+      "last_line": "SQL, Java, React, Docker, Python"
+    }
+  ],
+  "entries": [
+    {
+      "section": "experience",
+      "org": "Atlas Logistics",
+      "role": "Ingenieur DevOps",
+      "start": "2022-09-01",
+      "end": null,
+      "is_present": true
+    },
+    {
+      "section": "experience",
+      "org": "Vertex Energy",
+      "role": "Consultant Data",
+      "start": "2019-03-01",
+      "end": "2022-10-01",
+      "is_present": false
+    },
+    {
+      "section": "education",
+      "org": "Technical University of Delft",
+      "role": "BSc Mathematics",
+      "start": "2014-01-01",
+      "end": "2017-01-01",
+      "is_present": false
+    }
+  ],
+  "email": "lucia.albescu@example.org",
+  "phone": "+33 6 59 79 54 81"
+}
