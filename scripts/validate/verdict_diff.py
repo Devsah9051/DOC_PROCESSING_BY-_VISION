@@ -21,7 +21,10 @@ def diff(before: dict, after: dict) -> dict:
                 rules_gone[r] += 1
             for r in set(a[k]["rules"]) - set(b[k]["rules"]):
                 rules_new[r] += 1
+    tiers = Counter(f"{b[k].get('tier')} -> {a[k].get('tier')}" for k in sorted(set(b) & set(a))
+                    if b[k].get("tier") != a[k].get("tier"))
     return {"documents": len(set(b) & set(a)), "changed": sum(changes.values()),
+            "tier_transitions": dict(tiers),
             "transitions": dict(changes), "rules_removed_in_changed_docs": dict(rules_gone),
             "rules_added_in_changed_docs": dict(rules_new)}
 

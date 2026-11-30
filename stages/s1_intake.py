@@ -13,6 +13,7 @@ import pymupdf
 
 from app.config import config
 from app.db import cache_get, get_version, get_version_by_sha256, register_version, cache_insert, scan_result_insert_full
+from app.db import build_version_id, get_version_for_owner_sha256
 from app.scanner import scan_file, SanitizedArtifact, ScanFinding, magic_byte_check
 
 SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -126,8 +127,23 @@ def _scan_docx_parts_for_injection(file_bytes: bytes) -> list[ScanFinding]:
     return findings
 
 
-def _build_version_id(sha256: str, seq: int) -> str:
-    return f"{sha256[:16]}:v{seq}"
+def _build_version_id(sha256: str, seq: int, owner: str = "") -> str:
+    # same recipe as app.db.register_version (owner-aware, ADR-045 / ADR-044 D1)
+    return build_version_id(sha256, owner, seq)
+
+
+def _stale_as_of(cached, uploaded_at) -> bool:
+    """A cached output sealed with another day's as_of is not valid for this
+    upload (R8 / "Present" durations use as_of): treat it as a cache miss."""
+    try:
+        cached_as_of = (cached or {}).get("as_of") if isinstance(cached, dict) else getattr(cached, "as_of", None)
+    except Exception:
+        return False
+    if not cached_as_of:
+        return False  # pre-1.2.0 rows carry no as_of: keep the old behaviour
+    from stages.s4_structure import as_of_from_uploaded_at
+    today = as_of_from_uploaded_at(uploaded_at)
+    return today is not None and str(cached_as_of) != today.isoformat()
 
 
 def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Optional[str] = None) -> IntakeContext:
@@ -426,6 +442,8 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
     # 2.3 cache lookup (sha256 + versions)
     from app.hash import parser_build_id as _pbid
     cached = cache_get(sha, cfg.pipeline_version, cfg.rules_version, _pbid(cfg))
+    if cached is not None and _stale_as_of(cached, uploaded_at):
+        cached = None  # ADR-045 (D1): re-run instead of returning another day's as_of
     if cached is not None:
         return IntakeContext(
             outcome="DUPLICATE", sha256=sha, size_bytes=size_bytes, filename=filename,
@@ -471,12 +489,16 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         version_id, version_seq = existing
     else:
         version_seq = 1
-        version_id = _build_version_id(sha, version_seq)
+        version_id = _build_version_id(sha, version_seq, upload_id)
         try:
             registered = register_version(upload_id, job, track, version_seq, "READY", sha256=sha)
             if not registered:
-                # Check if the conflict was on (sha256, track) - same file, different upload
-                existing = get_version_by_sha256(sha, track)
+                # ADR-045 (D1): this owner's own row first - never another owner's
+                existing = get_version_for_owner_sha256(upload_id, sha, track)
+                if existing is None:
+                    # Legacy DBs (migration 003 not applied) still enforce
+                    # UNIQUE(sha256, track): the only row is another upload's.
+                    existing = get_version_by_sha256(sha, track)
                 if existing is not None:
                     version_id, version_seq = existing
                 else:

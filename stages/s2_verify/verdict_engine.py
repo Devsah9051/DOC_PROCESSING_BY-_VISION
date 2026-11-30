@@ -96,8 +96,15 @@ def _is_icon_glyph(w: dict, folded: str) -> bool:
     if bool(_ICON_FONT_RE.search(str(w.get("font") or ""))) and (len(raw) <= 2 or len(folded) <= 2):
         return True
     # ADR-041 A3: one definition shared with the cheap rules
-    from stages.s2_verify.rules_engine import is_icon_glyph_word
-    return is_icon_glyph_word(raw, w.get("font") or "")
+    from stages.s2_verify.rules_engine import is_icon_glyph_word, _is_private_use
+    if not is_icon_glyph_word(raw, w.get("font") or ""):
+        return False
+    # ADR-045: a bullet / dash in a TEXT font ("2020 - 2023", "- Built APIs",
+    # "|") is real punctuation. It keeps the rule-level ICON_GLYPH treatment
+    # (weight 0, never NOT_VISIBLE / GARBLED) but is not dropped from clean text
+    # here; the normal witness flow below decides (inside an OCR line ->
+    # corroborated; outside every line of an OCRed region -> ICON_GLYPH).
+    return bool(_ICON_FONT_RE.search(str(w.get("font") or ""))) or any(_is_private_use(c) for c in raw)
 
 
 def _line_tokens(ob: OcrBox) -> List[Tuple[str, Tuple[float, float, float, float]]]:
@@ -286,10 +293,16 @@ def classify_text_layer(
             # punctuation-only word inside an OCR line: corroborated by the line
             _emit(w, bbox, text, visible, flags, VERIFIED if visible else None)
             continue
-        if visible and not wt:
-            # bullet / dash glyph outside every OCR line: OCR never reads these
+        ocr_checked = in_scope and (ocr_available_pages is None or page in ocr_available_pages)
+        if visible and not wt and ocr_checked:
+            # bullet / dash glyph outside every OCR line of an OCRed region:
+            # OCR never reads these
             _emit(w, bbox, text, visible, flags, ICON_GLYPH)
             continue
+        # A punctuation word ("|", "/", ",") on a page or region OCR never
+        # looked at keeps its render witness like any other word: falls through
+        # to the trusted path below (ADR-045: separators were lost from clean
+        # text whenever the tiered witness skipped the line).
 
         # No OCR evidence for this word
         if visible:
@@ -553,10 +566,21 @@ def _assign_columns(words: List[MatchedWord]) -> dict:
             if len(cl) >= 2:
                 column_breaks.append(min(cl))
 
+    # ADR-045: a full-width line (name / contact header) that runs across the
+    # break with ordinary word spacing stays whole in column 0 (per page).
+    from stages.layout_gutters import spanning_words
+    full_width: set = set()
+    if column_breaks:
+        by_page: dict = defaultdict(list)
+        for w in words:
+            by_page[w.page].append(w)
+        for pws in by_page.values():
+            full_width |= spanning_words(pws, column_breaks)
+
     word_columns = {}
     for w in words:
         x0 = w.bbox[0]
-        col_id = sum(1 for bp in column_breaks if x0 >= bp)
+        col_id = 0 if id(w) in full_width else sum(1 for bp in column_breaks if x0 >= bp)
         word_columns[id(w)] = col_id
     return word_columns
 
@@ -624,7 +648,7 @@ def _reading_order_text_gutter(words: List[MatchedWord]) -> str:
     """ADR-039 P3-21 (column_gutter_detection): per page, columns from
     vertical whitespace gutters; each column read top-to-bottom with lines
     grouped by y-centre relative to font height; pages in order."""
-    from stages.layout_gutters import gutter_breaks, column_of, group_lines_by_centre
+    from stages.layout_gutters import gutter_breaks, column_of, group_lines_by_centre, spanning_words
     by_page: dict[int, list] = defaultdict(list)
     for w in words:
         if w.text.strip():
@@ -633,9 +657,11 @@ def _reading_order_text_gutter(words: List[MatchedWord]) -> str:
     for pg in sorted(by_page):
         pw = by_page[pg]
         breaks = gutter_breaks(pw)
+        full_width = spanning_words(pw, breaks)  # header band stays whole (ADR-045)
         cols: dict[int, list] = defaultdict(list)
         for w in pw:
-            cols[column_of((w.bbox[0] + w.bbox[2]) / 2.0, breaks)].append(w)
+            cid = 0 if id(w) in full_width else column_of((w.bbox[0] + w.bbox[2]) / 2.0, breaks)
+            cols[cid].append(w)
         for cid in sorted(cols):
             for line in group_lines_by_centre(cols[cid]):
                 out.append(" ".join(w.text for w in line if w.text.strip()))

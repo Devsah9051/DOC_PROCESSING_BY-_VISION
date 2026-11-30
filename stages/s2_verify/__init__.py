@@ -106,8 +106,18 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                 crop_e = _crop(erased, bbox, scale, margin) if erased is not None else None
                 if crop_o is not None and crop_e is not None:
                     gd = ghost_diff(crop_o, crop_e)
-                    # ADR-041 A3: glyph-only words never produce NOT_VISIBLE
-                    nv = gd.not_visible and not w.get("icon_glyph")
+                    # ADR-041 A3: glyph-only words never produce NOT_VISIBLE.
+                    # ADR-045: neither do punctuation-only words (":", ".", ","):
+                    # thin glyphs give ~0 ghost-diff ink, OCR cannot read them
+                    # alone to confirm, and they carry no hidden content. With
+                    # exact word boxes 9 clean corpus CVs were quarantined by
+                    # one colon or full stop. Recorded as evidence (weight 0).
+                    punct_only = not any(ch.isalnum() for ch in str(w.get("text", "")))
+                    if gd.not_visible and punct_only and not w.get("icon_glyph"):
+                        flags.append(("NOT_VISIBLE_UNCONFIRMED",
+                                      f"word '{w['text']}' ink={gd.ink:.2f} (punctuation-only thin glyph)",
+                                      "informational", pno))
+                    nv = gd.not_visible and not w.get("icon_glyph") and not punct_only
                     w["visible"] = not nv
                     w["ink"] = gd.ink
                     if nv:

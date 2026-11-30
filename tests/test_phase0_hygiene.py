@@ -45,8 +45,15 @@ def test_every_third_party_import_is_declared():
     declared = _declared()
     dists = md.packages_distributions()
     missing = {}
+    # import name -> distribution name, for packages whose names differ; used
+    # when the distribution is declared but not installed in this venv (the
+    # test checks pyproject.toml, not the local install).
+    known = {"paddle": "paddlepaddle", "cv2": "opencv-python-headless", "fitz": "pymupdf",
+             "pymupdf": "pymupdf", "yaml": "pyyaml", "yara": "yara-python"}
     for mod, files in _third_party_imports().items():
         owners = {re.sub(r"[-_.]+", "-", d).lower() for d in dists.get(mod, [])}
+        if not owners:
+            owners = {known.get(mod, re.sub(r"[-_.]+", "-", mod).lower())}
         if not owners & declared:
             missing[mod] = (sorted(owners), sorted(files)[:2])
     assert not missing, f"undeclared third-party imports: {missing}"

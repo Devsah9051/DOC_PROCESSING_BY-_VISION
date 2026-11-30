@@ -89,6 +89,41 @@ def gutter_breaks(words: Iterable) -> List[float]:
     return sorted(breaks)
 
 
+SPAN_GAP_CHARS = 1.2       # a gap <= this x median char width is an ordinary word space
+
+
+def spanning_words(words: Iterable, breaks: Sequence[float]) -> set:
+    """ids (``id(w)``) of words on visual lines that run CONTINUOUSLY across a
+    column break (a full-width line such as the name/title header band).
+
+    Without this, a full-width header is cut at the gutter and its tail words
+    are read as part of the other column (ADR-045). Such lines are kept whole
+    and assigned to column 0, so a header band above the columns is read first.
+    """
+    ws = [w for w in words if str(getattr(w, "text", "") or "").strip()]
+    if not breaks or not ws:
+        return set()
+    boxes = [_box(w) for w in ws]
+    char_w = _median([(b[2] - b[0]) / max(1, len(b[4])) for b in boxes], 5.0)
+    max_gap = SPAN_GAP_CHARS * char_w
+    out: set = set()
+    for line in group_lines_by_centre(ws):
+        if len(line) < 2:
+            continue
+        crosses = False
+        for a, c in zip(line, line[1:]):
+            ac = (a.bbox[0] + a.bbox[2]) / 2.0
+            cc = (c.bbox[0] + c.bbox[2]) / 2.0
+            # centre-based (gutter columns) or left-edge based (legacy XY-cut columns)
+            crosses_break = any(ac < b <= cc or a.bbox[0] < b <= c.bbox[0] for b in breaks)
+            if crosses_break and (c.bbox[0] - a.bbox[2]) <= max_gap:
+                crosses = True
+                break
+        if crosses:
+            out.update(id(w) for w in line)
+    return out
+
+
 def page_gutter_breaks(words: Iterable) -> Dict[int, List[float]]:
     """{page: [break x, ...]} for a mixed-page word list."""
     by_page: Dict[int, list] = {}

@@ -150,6 +150,11 @@ def _patch_ocr(monkeypatch, doc, pages, calls):
     import stages.s2_verify.ocr as ocr_mod
     from stages.s2_verify.ocr_service import OCRService
     fake = _line_ocr_from(doc, pages, calls)
+    # These tests cover the full-page / audit-page OCR path (W4 + the
+    # ocr_audit_min_one_page fallback). Pin it: with PaddleOCR installed the
+    # tiered witness (ADR-042) would otherwise take the born-digital pages.
+    from app.config import config as _cfg
+    monkeypatch.setattr(_cfg, "ocr_tiered_witness", False)
     monkeypatch.setattr(OCRService, "batch_ocr_page", fake)
     monkeypatch.setattr(ocr_mod, "ocr_region", lambda img, region, page: fake(None, img, [(region, "r")], page))
 
@@ -517,8 +522,8 @@ def _legacy_failed(version):
     out = _failed_output("sha", "old", {})
     out.versions = {"pipeline_version": version, "rules_version": "1.0.0"}
     # a genuinely old row was hashed by the old model: no 1.2.0 fields (ADR-040)
-    from app.verifier import V12_FIELDS, V13_FIELDS
-    out.report_hash = hashlib.sha256(json_dumps(out.model_dump(exclude=V12_FIELDS | V13_FIELDS)).encode()).hexdigest()
+    from app.verifier import V12_FIELDS, V13_FIELDS, V14_FIELDS
+    out.report_hash = hashlib.sha256(json_dumps(out.model_dump(exclude=V12_FIELDS | V13_FIELDS | V14_FIELDS)).encode()).hexdigest()
     out.signature = seal_fields(out.report_hash, "", out.versions)
     return out
 

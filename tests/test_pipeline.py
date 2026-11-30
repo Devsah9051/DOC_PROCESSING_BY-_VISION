@@ -151,7 +151,7 @@ def test_two_column_reading_order(two_column_pdf):
 
 def test_output_has_versions_and_timings(clean_pdf):
     out = _run(clean_pdf)
-    assert out.versions["pipeline_version"] == "1.4.0"
+    assert out.versions["pipeline_version"] == "1.4.1"
     assert out.versions["rules_version"] == "1.0.0"
     assert "stage1_intake" in out.timings_ms
     assert "stage2_verify" in out.timings_ms

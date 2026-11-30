@@ -168,18 +168,37 @@ def check_weight_rule_mismatch() -> None:
     r_norm = {norm(k): k for k in rule_ids}
     only_weights = sorted(set(w_norm) - set(r_norm))
     only_rules = sorted(set(r_norm) - set(w_norm))
-    if only_weights or only_rules:
+    # compute_verdict scores every rule from the RULES registry FIRST
+    # (stages/s2_verify/verdict_engine.py); config.weights is only a fallback
+    # for an ID with no RULES entry. So the scoring contract is: every rule ID
+    # the stages emit has a RULES entry. Emitted IDs = string literals passed
+    # as the first element of a flag tuple or RuleFlag(...).
+    emitted = set()
+    for path in _iter_code_files():
+        if "stages" not in path.parts:
+            continue
+        txt = path.read_text(encoding="utf-8", errors="ignore")
+        emitted |= set(re.findall(r'(?:flags\.append\(\(|RuleFlag\()\s*"([A-Z][A-Z0-9_]+)"', txt))
+    unscored = sorted(emitted - rule_ids)
+    if unscored:
         _add(
             "COMPAT-W-001", "config", "HIGH",
-            "weight keys do not match RULES registry IDs",
-            "Weight keys mismatch rule IDs: Config.weight(rule_id) silently returns 1.0 "
-            "for unmatched IDs, corrupting suspicion scoring. Align the two sets "
-            "(e.g. covered_clipped<->COVERED_BY_SHAPE, zero_width<->ZERO_WIDTH_CHAR).",
+            f"rule IDs emitted without a RULES registry entry: {unscored}",
+            "compute_verdict falls back to config.weights (default 1.0) for IDs missing from "
+            "RULES, so these rules are scored by accident. Add them to RULES.",
+            evidence=f"unscored={unscored}", file="stages/s2_verify/rules_engine.py",
+        )
+    else:
+        ok(f"every emitted rule ID ({len(emitted)}) has a RULES entry")
+    if only_weights or only_rules:
+        _add(
+            "COMPAT-W-002", "config", "LOW",
+            "legacy config.weights keys differ from RULES IDs (fallback table only)",
+            "config.weights is consulted only for IDs missing from RULES; the RULES weights are "
+            "authoritative. Kept for compatibility (additive-only rule).",
             evidence=f"weights_only={only_weights} rules_only={only_rules}",
             file="config/config.yaml",
         )
-    else:
-        ok("weight keys match RULES IDs")
 
 
 def check_phase1_schema() -> None:
@@ -200,15 +219,28 @@ def check_phase1_schema() -> None:
     else:
         ok("Phase1Output required fields present")
 
+    # OcrBox is the raw engine reading; app.pipeline._clean_words converts every
+    # OCR-only box into a word record with a word_id before Stages 4/5.
     ocr_fields = {f.name for f in dc_fields(OcrBox)}
+    wid = None
     if "word_id" not in ocr_fields:
-        _add("COMPAT-SC-002", "schema", "HIGH",
-             "OcrBox has no word_id field (breaks Stage4/5 on OCR-only words)",
-             "OCR-only words cannot be referenced by word_id downstream. "
-             "Add word_id to OcrBox.",
-             file="stages/s2_verify/ocr.py")
+        try:
+            from app.pipeline import _clean_words
+            box = OcrBox(page=0, bbox=[10.0, 10.0, 60.0, 20.0], text="Python", confidence=0.9)
+            recs = _clean_words([], [box])
+            wid = getattr(recs[0], "word_id", None) if recs else None
+        except Exception as exc:  # pragma: no cover
+            wid = None
+            _add("COMPAT-SC-000", "schema", "MEDIUM", f"could not exercise _clean_words: {exc}",
+                 "app.pipeline import failed.", file="app/pipeline.py")
+    if "word_id" in ocr_fields or wid:
+        ok("OCR-only words reach Stages 4/5 with a word_id")
     else:
-        ok("OcrBox.word_id present")
+        _add("COMPAT-SC-002", "schema", "HIGH",
+             "OCR-only words reach Stages 4/5 without a word_id",
+             "app.pipeline._clean_words must convert every OcrBox into a word record with a "
+             "word_id (or OcrBox must carry one).",
+             file="app/pipeline.py")
 
 
 def check_status_vocab() -> None:
@@ -279,6 +311,9 @@ def check_openapi_snapshot() -> None:
 
 def check_lockfile() -> None:
     rc, out, err = run(["uv", "lock", "--check"], timeout=120)
+    if rc == 127:
+        warn("uv not available: lockfile sync not checked (SKIP)")
+        return
     if rc == 0:
         ok("uv.lock in sync with pyproject.toml")
     else:

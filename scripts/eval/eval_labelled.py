@@ -86,10 +86,24 @@ def evaluate(paths=None) -> dict:
         doc["sections_missing"] = sorted(truth_labels - pred_labels)
         doc["sections_extra"] = sorted(pred_labels - truth_labels)
 
+        def _subtree_text(sec) -> str:
+            # a level-1 section with sub-sections keeps only its heading in .text;
+            # its body lives in the child sections (parent_id chain, Phase C)
+            parts, frontier = [sec["text"]], [sec.get("section_id")]
+            while frontier:
+                pid = frontier.pop()
+                if not pid:
+                    continue
+                for s in secs:
+                    if s.get("parent_id") == pid:
+                        parts.append(s["text"])
+                        frontier.append(s.get("section_id"))
+            return "\n".join(parts)
+
         for t in truth["sections"]:
-            cand = [s for s in secs if s["name"] == t["label"]]
-            ok = any(_norm(t["first_line"]) in _norm(s["text"]) and _norm(t["last_line"]) in _norm(s["text"])
-                     for s in cand)
+            cand = [_subtree_text(s) for s in secs if s["name"] == t["label"]]
+            ok = any(_norm(t["first_line"]) in _norm(txt) and _norm(t["last_line"]) in _norm(txt)
+                     for txt in cand)
             m["section_bounds"].add(tp=int(ok), fn=int(not ok))
             for child in t.get("children", []):
                 kids = [s for s in secs if s.get("level") == 2 and _norm(child["heading"]) in _norm(s.get("heading") or s["text"])]

@@ -810,6 +810,15 @@ def _build_lines(word_records, cfg) -> List[Line]:
         from stages.layout_gutters import page_gutter_breaks
         page_col_breaks = page_gutter_breaks(word_records)
 
+    # ADR-045: full-width lines (name/title/contact header band) stay whole in
+    # column 0 for BOTH column methods; with real word boxes the tail of a
+    # header line ("... 81 58") crossed the legacy x0 break and was read into
+    # the right-hand column.
+    from stages.layout_gutters import spanning_words
+    _full_width: set = set()
+    for pg, pws in page_words.items():
+        _full_width |= spanning_words(pws, page_col_breaks.get(pg, []))
+
     def _col_id(pg: int, x0: float) -> int:
         breaks = page_col_breaks.get(pg, [])
         return sum(1 for bp in breaks if x0 >= bp)
@@ -822,7 +831,10 @@ def _build_lines(word_records, cfg) -> List[Line]:
     for bk, bwrs in raw_bands.items():
         pg, y_rep = bk
         for wr in bwrs:
-            cid = _col_id(pg, (wr.bbox[0] + wr.bbox[2]) / 2.0 if _gutter else wr.bbox[0])
+            if id(wr) in _full_width:
+                cid = 0
+            else:
+                cid = _col_id(pg, (wr.bbox[0] + wr.bbox[2]) / 2.0 if _gutter else wr.bbox[0])
             lk = (pg, y_rep, cid)
             line_dict.setdefault(lk, []).append(wr)
 
@@ -906,6 +918,9 @@ def _build_lines(word_records, cfg) -> List[Line]:
     return lines, body_median_size, line_pitch
 
 
+FURNITURE_Y_TOL = 4.0  # pt: running headers / footers / watermarks repeat at the same y
+
+
 def _classify_lines(lines: List[Line], body_median_size: Optional[float], cfg) -> List[Line]:
     """Classify each line as HEADING, BODY, LIST_ITEM, or PAGE_FURNITURE."""
     # First pass: detect headings
@@ -915,14 +930,19 @@ def _classify_lines(lines: List[Line], body_median_size: Optional[float], cfg) -
 
     # Second pass: detect PAGE_FURNITURE (same text at same position on >= 2 pages)
     from collections import Counter, defaultdict
-    text_pos_pages: Dict[Tuple[str, int], Set[int]] = defaultdict(set)
+    # ADR-045: "same position" means same x AND same y (within FURNITURE_Y_TOL);
+    # comparing x only turned a body line repeated on another page (e.g. the
+    # same bullet "- Automated test suites" in two jobs) into furniture.
+    text_pos: Dict[Tuple[str, int], List[Tuple[int, float]]] = defaultdict(list)
     for line in lines:
         key = (line.text.strip().lower(), round(line.x0 or 0))
-        text_pos_pages[key].add(line.page)
+        text_pos[key].append((line.page, float(line.bbox[1]) if line.bbox else 0.0))
 
     for line in lines:
         key = (line.text.strip().lower(), round(line.x0 or 0))
-        if len(text_pos_pages[key]) >= 2:
+        y = float(line.bbox[1]) if line.bbox else 0.0
+        pages = {pg for pg, yy in text_pos[key] if abs(yy - y) <= FURNITURE_Y_TOL}
+        if len(pages) >= 2:
             line.line_class = "PAGE_FURNITURE"
 
     # Third pass: detect LIST_ITEM (lines starting with bullet/number/dash)

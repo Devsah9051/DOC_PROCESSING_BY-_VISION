@@ -1,4 +1,9 @@
-# EGCA Phase 1 — Handover (state as of 2026-11-30)
+# EGCA Phase 1 — Handover (state as of 2026-11-30, updated after ADR-045)
+
+> **Update (ADR-045, after commit `44421e7`):** Phases 0, A, B and C are committed and pushed (`44421e7` is on
+> `origin/master`). The open issues listed below for Phase C (letter-spacing, section-bounds regression) and
+> the broken Phase D1 registration are fixed in the working tree — see `PROGRESS_REPORT.md` (single source of
+> truth for status) and ADR-045. §3 and §5 below are the pre-fix snapshot, kept for history.
 
 Read this first, then `docs/architecture/EGCA_TARGET_ARCHITECTURE.md` (the approved design) and
 `ARCHITECTURE_DECISIONS.md` (ADR-001 … ADR-040; ADR-041 … ADR-044 are being written by the current task).
@@ -40,7 +45,9 @@ Log: `app/log.py` single append-only hash-chained table + advisory lock, one tra
 
 ## 3. Git state
 
-- Branch `master`. Pushed to origin up to `af7047d`.
+- Branch `master`. **Now pushed to origin up to `44421e7`** (Phase 0, 0.4 and A+B+C in one commit, plus the
+  validation gate). ADR-045 fixes: uncommitted working tree (see `PROGRESS_REPORT.md`).
+- (pre-`44421e7` snapshot:) Pushed to origin up to `af7047d`.
 - Local, **not pushed**: `b9e242f` Phase 0, `7ea4445` Phase 0.4 PDF fixtures fix.
 - Working tree (uncommitted): **Phase A + Phase B + Phase C (in progress)** all mixed in the same files
   (see §5). Commit per phase was the plan; the remaining option is one commit per phase by staging the

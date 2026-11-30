@@ -161,10 +161,14 @@ npm run build      # production build (dist/)
 See [Configuration (generated)](#configuration-generated).
 
 ## Test Count
-**394 tests** (394 passed, 0 skipped with a reachable DB).
+**487 tests** collected (2026-11-30, ADR-045): 478 passed, 9 skipped without a test DB, 0 failed; the
+Postgres-marked tests pass with `TEST_DATABASE_URL` pointing at a `*_test` database. Reference environment:
+Python 3.11 + `uv sync` (PaddleOCR 3.4.1 / Paddle 3.2.2). Run locally on Linux with `scripts/dev.sh`; status and
+corpus numbers in `PROGRESS_REPORT.md`.
 
 ```bash
-DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest
+# Postgres-marked tests run only against a database whose name ends in _test (tests/pg_guard.py)
+TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHONPATH=. .venv/bin/pytest
 ```
 
 ## Configuration (generated)
@@ -172,7 +176,7 @@ DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .ve
 <!-- config-table:start -->
 | Key | Default | Notes |
 |---|---|---|
-| `pipeline_version` | 1.3.0 | 1.3.0: ADR-041 Phase A (stage2_parse_status sealed, F4 real page sizes, DOCX paragraph text) |
+| `pipeline_version` | 1.4.1 | 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
 | `rules_version` | 1.0.0 |  |
 | `dpi` | 150 |  |
 | `max_bytes` | 10000000 |  |
@@ -231,8 +235,13 @@ DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .ve
 | `circuit_failure_threshold` | 3 |  |
 | `circuit_open_seconds` | 60 |  |
 | `ocr_timeout` | 30 |  |
-| `ocr_audit_min_one_page` | true | ADR-039 P1-7: false = sample ~audit_rate of DOCUMENTS |
+| `ocr_audit_min_one_page` | false | ADR-042 B4: fallback flag kept one release (W2+W3 replace the audit page) |
+| `ocr_tiered_witness` | true | ADR-042: W2 text detection on every page + W3 targeted line recognition |
+| `ocr_sample_lines_per_page` | 8 | ADR-042 W3: sha256-keyed sample of K lines per page |
+| `ocr_det_model` | PP-OCRv5_mobile_det | ADR-042 W2 model |
+| `ocr_rec_model` | en_PP-OCRv5_mobile_rec | ADR-042 W3 model |
 | `unified_scoring` | false | ADR-039 P2-13: Stage 3 scores with the Stage 2 RULES weights (default off) |
+| `structure_segmentation` | blocks | ADR-043: blocks (layout -> heading styles -> sections) / lines (legacy) |
 | `column_gutter_detection` | false | ADR-039 P3-21: per-page vertical-whitespace gutter columns (default off) |
 | `allowed_extensions` | [".pdf", ".docx", ".txt"] | ADR-041 A1: Stage 1 extension allowlist |
 | `structure_margin_pt` | 40.0 | ADR-041 A6: F4 margin (real page sizes) |

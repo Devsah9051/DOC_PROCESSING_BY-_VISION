@@ -124,7 +124,13 @@ def cache_insert(sha256: str, pipeline_version: str, rules_version: str, output_
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO resume_cache (sha256, pipeline_version, rules_version, parser_build_id, output_json) "
-                "VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                "VALUES (%s,%s,%s,%s,%s) "
+                # ADR-045 (D1): a cached output sealed with another day's as_of is
+                # stale for new uploads (intake treats it as a miss); the fresh
+                # result replaces it. Cache rows are derived data; the audit log
+                # keeps every sealed output.
+                "ON CONFLICT (sha256, pipeline_version, rules_version, parser_build_id) "
+                "DO UPDATE SET output_json = EXCLUDED.output_json, created_at = NOW()",
                 (sha256, pipeline_version, rules_version, parser_build_id, output_json),
             )
             conn.commit()
@@ -186,23 +192,48 @@ def get_version_by_sha256(sha256: str, track: str) -> Optional[tuple[str, int]]:
             return (row[0], row[1]) if row else None
 
 
+def owner_tag(owner: str) -> str:
+    import hashlib
+    return hashlib.sha256(str(owner or "").encode("utf-8")).hexdigest()[:8]
+
+
+def build_version_id(sha256: str | None, owner: str, version_seq: int) -> str:
+    """ADR-045 (ADR-044 D1): owner-aware version id. Two owners uploading the
+    same file never share a version_id (it is not part of any sealed hash)."""
+    return f"{(sha256 or owner)[:16]}:{owner_tag(owner)}:v{version_seq}"
+
+
+def get_version_for_owner_sha256(owner: str, sha256: str, track: str) -> Optional[tuple[str, int]]:
+    """(version_id, version_seq) of THIS owner's row for (sha256, track), if any."""
+    with pool().connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT version_id, version_seq FROM version_registry "
+                "WHERE owner=%s AND sha256=%s AND track=%s "
+                "ORDER BY version_seq DESC LIMIT 1",
+                (owner, sha256, track),
+            )
+            row = cur.fetchone()
+            return (row[0], row[1]) if row else None
+
+
 def register_version(owner: str, job: str | None, track: str, version_seq: int, outcome: str, sha256: str | None = None) -> bool:
     """Compare-and-swap register a new version. Returns True if we won the CAS.
 
-    Handles two unique constraints:
-    1. (owner, job, track) - one version per upload session
-    2. (sha256, track) - one version per file content per track
-
-    Uses ON CONFLICT on the more restrictive (sha256, track) constraint
-    which also covers the (owner, job, track) case when same owner re-uploads.
+    Unique keys: (owner, job, track) always; the legacy (sha256, track) until
+    scripts/migrations/003_owner_aware_versions.sql replaces it with
+    (owner, sha256, track). ON CONFLICT has NO target so the insert works with
+    either set of constraints (ADR-045: the old ``ON CONFLICT (sha256, track)``
+    raised "no unique or exclusion constraint matching" once 003 had run, so
+    every upload ended EXPIRED version_register_error).
     """
-    version_id = f"{(sha256 or owner)[:16]}:v{version_seq}"
+    version_id = build_version_id(sha256, owner, version_seq)
     with pool().connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO version_registry (version_id, sha256, track, job, version_seq, owner, outcome) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT (sha256, track) DO NOTHING "
+                "ON CONFLICT DO NOTHING "
                 "RETURNING version_id",
                 (version_id, sha256, track, job, version_seq, owner, outcome),
             )

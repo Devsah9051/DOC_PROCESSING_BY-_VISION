@@ -31,6 +31,41 @@ def _image_area_ratio(page: pymupdf.Page) -> float:
     return min(1.0, img_area / area)
 
 
+def _span_word_boxes(chars: list, span_bbox) -> List[Tuple[str, float, float]]:
+    """Words of a span from its characters: (text, x0, x1). Whitespace splits
+    words exactly like str.split(); x-range = union of the word's char boxes."""
+    out: List[Tuple[str, float, float]] = []
+    cur, x0, x1 = [], None, None
+    for c in chars:
+        ch = c.get("c", "")
+        if not ch or ch.isspace():
+            if cur:
+                out.append(("".join(cur), x0, x1))
+            cur, x0, x1 = [], None, None
+            continue
+        cb = c.get("bbox") or span_bbox
+        cur.append(ch)
+        x0 = cb[0] if x0 is None else min(x0, cb[0])
+        x1 = cb[2] if x1 is None else max(x1, cb[2])
+    if cur:
+        out.append(("".join(cur), x0, x1))
+    # guard: a zero-width glyph box would make a degenerate word box
+    return [(t, a, b if b > a else a + 0.1) for t, a, b in out]
+
+
+def _proportional_word_boxes(text: str, span_bbox) -> List[Tuple[str, float, float]]:
+    """Fallback without char boxes: place words by character offset."""
+    x0, _y0, x1, _y1 = span_bbox
+    n = max(len(text), 1)
+    per = (x1 - x0) / n
+    out, i = [], 0
+    for w in text.split():
+        j = text.index(w, i)
+        out.append((w, x0 + j * per, x0 + (j + len(w)) * per))
+        i = j + len(w)
+    return out
+
+
 def _extract_text_words(page: pymupdf.Page, pno: int, doc) -> List[dict]:
     """3.1 Text layer: spans with colour, size, opacity, render type, layer.
     
@@ -38,7 +73,8 @@ def _extract_text_words(page: pymupdf.Page, pno: int, doc) -> List[dict]:
     Tokens include non-null size/bold/color/font.
     """
     words: List[dict] = []
-    d = page.get_text("dict")
+    # rawdict = dict + per-character boxes ("chars" instead of "text")
+    d = page.get_text("rawdict")
     ocgs = doc.get_ocgs() or []
     ocg_off = {o.id for o in ocgs if not o.is_on}
     for block in d.get("blocks", []):
@@ -46,7 +82,8 @@ def _extract_text_words(page: pymupdf.Page, pno: int, doc) -> List[dict]:
             continue
         for line in block.get("lines", []):
             for span in line.get("spans", []):
-                text = span.get("text", "")
+                chars = span.get("chars") or []
+                text = span.get("text") or "".join(c.get("c", "") for c in chars)
                 if not text:
                     continue
                 bbox = tuple(span["bbox"])
@@ -58,20 +95,20 @@ def _extract_text_words(page: pymupdf.Page, pno: int, doc) -> List[dict]:
                 color = span.get("color", 0)
                 alpha = span.get("alpha", 1.0)
                 
-                # Split span text into words
-                span_words = text.split()
+                # Split span text into words with their REAL horizontal extent
+                # (ADR-045: the span width used to be divided equally among its
+                # words, so every word box was approximate - a word after a run
+                # of padding spaces was placed 50+ pt from where it is drawn,
+                # and OCR matching / ghost-diff crops judged the wrong pixels).
+                span_words = _span_word_boxes(chars, bbox) if chars else []
+                if not span_words:
+                    span_words = _proportional_word_boxes(text, bbox)
                 if not span_words:
                     continue
-                    
-                # Distribute bbox width across words proportionally
-                x0, y0, x1, y1 = bbox
-                span_width = x1 - x0
-                word_width = span_width / len(span_words) if len(span_words) > 0 else 0
-                
-                for i, word_text in enumerate(span_words):
-                    word_x0 = x0 + i * word_width
-                    word_x1 = x0 + (i + 1) * word_width
-                    word_bbox = (word_x0, y0, word_x1, y1)
+                y0, y1 = bbox[1], bbox[3]
+
+                for word_text, wx0, wx1 in span_words:
+                    word_bbox = (wx0, y0, wx1, y1)
                     
                     w = {
                         "word_id": _word_id(pno, word_bbox, word_text, "text_layer"),

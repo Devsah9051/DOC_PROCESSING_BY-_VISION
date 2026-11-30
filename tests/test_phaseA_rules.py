@@ -174,10 +174,17 @@ def test_failed_ocr_is_recorded_as_ocr_unavailable(monkeypatch):
     import stages.s2_verify.ocr_service as osvc
     from stages.s2_verify.ocr import OcrUnavailable
 
-    def boom(self, img, regions, pno):
+    def boom(self, *a, **k):
         raise OcrUnavailable("down")
+    # Every OCR entry point fails, at the service level, so the result does not
+    # depend on whether PaddleOCR is installed (tiered W2/W3 or full-page W4).
     monkeypatch.setattr(osvc.OCRService, "batch_ocr_page", boom)
+    monkeypatch.setattr(osvc.OCRService, "detect_text", boom)
+    monkeypatch.setattr(osvc.OCRService, "recognize_crops", boom)
     monkeypatch.setattr(osvc.OCRService, "_check_circuit", lambda self: True)
+    import stages.s2_verify.ocr as ocr_mod
+    monkeypatch.setattr(ocr_mod, "tiers_supported", lambda: True)
+    monkeypatch.setattr(config, "ocr_tiered_witness", True)
     doc = pymupdf.open()
     doc.new_page().insert_text((72, 72), "Jane Doe Software Engineer resume text", fontsize=11)
     buf = io.BytesIO()
@@ -222,7 +229,7 @@ def test_stage2_parse_status_sealed(clean_pdf):
     import app.pipeline as pl
     from app.verifier import verify_l1_integrity, recompute_report_hash
     out = pl.run_phase1(clean_pdf, "cv.pdf", "u-ps")
-    assert out.versions["pipeline_version"] in ("1.3.0", "1.4.0")
+    assert out.versions["pipeline_version"] in ("1.3.0", "1.4.0", "1.4.1")
     assert out.stage2_parse_status in ("PARSED", "PARSED_WITH_WARNINGS", "PARTIAL")
     stored = Phase1Output.model_validate(json.loads(out.model_dump_json()))
     assert verify_l1_integrity(stored).passed

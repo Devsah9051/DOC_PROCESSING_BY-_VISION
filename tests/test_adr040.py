@@ -81,7 +81,7 @@ def _stored(out: Phase1Output) -> Phase1Output:
 
 def test_as_of_sealed_and_l2_offline_from_stored_json(txt_out):
     assert txt_out.as_of and len(txt_out.as_of) == 10
-    assert txt_out.versions["pipeline_version"] == "1.4.0"
+    assert txt_out.versions["pipeline_version"] == "1.4.1"
     stored = _stored(txt_out)
     r = verify_l2_reproduce(stored)  # no in-memory context at all
     assert r.passed, r.detail
@@ -126,10 +126,10 @@ def test_seal_key_id_sealed_and_public_key(txt_out, monkeypatch):
 def test_stored_1_1_0_output_still_passes_l1():
     from app.seal import seal_fields
     from app.hash import norm_hash, state_hash
-    from app.verifier import V12_FIELDS, V13_FIELDS
+    from app.verifier import V12_FIELDS, V13_FIELDS, V14_FIELDS
     out = pl._failed_output("sha-old", "old failure", {})
     out.versions = {"pipeline_version": "1.1.0", "rules_version": "1.0.0"}
-    newer = V12_FIELDS | V13_FIELDS  # a genuine 1.1.0 row has neither
+    newer = V12_FIELDS | V13_FIELDS | V14_FIELDS  # a genuine 1.1.0 row has none of these
     out.report_hash = norm_hash(out.model_dump(exclude={"signature", "report_hash", "timings_ms"} | newer))
     out.signature = seal_fields(out.report_hash, state_hash({}), out.versions)
     stored = Phase1Output.model_validate(json.loads(out.model_dump_json(exclude=newer)))

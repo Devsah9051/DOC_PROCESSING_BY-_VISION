@@ -63,6 +63,8 @@ export interface JobResult {
   invariants?: any;
   fields?: any[];
   structure_content_tree?: ContentTree | null;
+  // pipeline_version >= 1.4.0 (ADR-043): sealed Block records
+  structure_blocks?: { block_id: string; page: number; type: string; text: string; bbox: number[]; reading_order?: number; source?: string; word_ids?: string[] }[] | null;
   normalised_tokens?: NormalisedToken[];
   // pipeline_version >= 1.2.0 (ADR-040)
   as_of?: string | null;

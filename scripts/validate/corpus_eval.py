@@ -64,7 +64,9 @@ def evaluate(corpus: Path) -> dict:
         out = pl.run_phase1(data, "resume.pdf", "corpus-eval")
         import hashlib as _h
         per_doc[_h.sha256(data).hexdigest()[:12]] = {"status": out.verdict.status,
-                                                     "rules": sorted(set(out.verdict.rules))}
+                                                     "rules": sorted(set(out.verdict.rules)),
+                                                     # Stage 3 tier (what unified_scoring changes)
+                                                     "tier": getattr(out.file_state, "risk_tier", None)}
         verdicts[out.verdict.status] += 1
         for r in set(out.verdict.rules):
             rules[r] += 1

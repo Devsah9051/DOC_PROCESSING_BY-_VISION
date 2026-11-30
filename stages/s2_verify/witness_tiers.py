@@ -95,6 +95,41 @@ def _pad(rect: list) -> list:
     return [rect[0] - 2.0, rect[1] - 0.25 * hgt, rect[2] + 2.0, rect[3] + 0.25 * hgt]
 
 
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    if inter <= 0:
+        return 0.0
+    ua = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / ua if ua > 0 else 0.0
+
+
+def _dedupe_boxes(boxes: List[list], thr: float = 0.5) -> List[list]:
+    """ADR-045: the detector can return two near-identical boxes for one line;
+    recognising both put the line into clean text twice (OCR_ONLY duplicate).
+    Keep the larger box of any pair with IoU > thr."""
+    out: List[list] = []
+    for b in sorted(boxes, key=lambda b: -((b[2] - b[0]) * (b[3] - b[1]))):
+        if not any(_iou(b, o) > thr for o in out):
+            out.append(b)
+    return sorted(out, key=lambda b: (b[1], b[0]))
+
+
+def _owner_line(box, line_rects: List[list]):
+    """Index of the text line whose vertical range contains the box's centre
+    (closest centre on ties), or None. Padded line rects overlap the next line,
+    so 'any overlap' gave one detection box to two lines (ADR-045)."""
+    yc = (box[1] + box[3]) / 2.0
+    best, best_d = None, None
+    for i, r in enumerate(line_rects):
+        if r[1] <= yc <= r[3] and box[0] < r[2] and r[0] < box[2]:
+            d = abs(yc - (r[1] + r[3]) / 2.0)
+            if best_d is None or d < best_d:
+                best, best_d = i, d
+    return best
+
+
 def _sample(sha256: str, pno: int, n_lines: int, k: int) -> Set[int]:
     if k <= 0 or n_lines == 0:
         return set()
@@ -137,7 +172,10 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
             res.failed_pages.add(pno)
             continue
         res.stats["det_pages"] += 1
+        det_boxes = _dedupe_boxes([list(b) for b in det_boxes])
         lines = _group_lines(words)
+        line_rects = [_union(ln) for ln in lines]
+        box_owner = {bi: _owner_line(b, line_rects) for bi, b in enumerate(det_boxes)}
         res.stats["lines"] += len(lines)
         sample = _sample(sha256, pno, len(lines), k)
         selected: List[tuple] = []  # (rect, line_words or None)
@@ -147,11 +185,11 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
             flagged = any(f not in INFORMATIONAL_FLAGS for w in ln for f in w.get("flags", []))
             not_visible = any(w.get("visible") is False for w in ln)
             if flagged or unboxed or not_visible or i in sample:
-                selected.append((_pad(_union(ln)), ln))
+                selected.append((_pad(_union(ln)), ln, i))
         # (e) detected text with no text-layer word inside (text in images)
         orphans = [b for b in det_boxes if not any(_overlaps(w["bbox"], b) for w in words)]
         for b in orphans[:MAX_ORPHAN_CROPS]:
-            selected.append((_pad(list(b)), None))
+            selected.append((_pad(list(b)), None, None))
             res.stats["orphan_crops"] += 1
         # Crops: the W2 boxes overlapping each selected line (tight, as the
         # full pipeline crops - padded text-layer bboxes misread bold lines);
@@ -160,9 +198,19 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
         crops, crop_rects, crop_line = [], [], []
         scopes: List[list] = []
         taken: Set[int] = set()
-        for li, (rect, ln) in enumerate(selected):
-            scopes.append([round(v, 2) for v in rect])
-            hits = [bi for bi, b in enumerate(det_boxes) if _overlaps(rect, b)] if ln is not None else []
+        for li, (rect, ln, line_idx) in enumerate(selected):
+            if ln is not None:
+                # ADR-045: scope = the line's own word extent (x padded only).
+                # The vertically padded rect reached the next line, whose
+                # words were then judged against OCR text of this line and
+                # raised TEXT_SOURCE / MISMATCH (a clean CV was quarantined).
+                ur = _union(ln)
+                scopes.append([round(rect[0], 2), round(ur[1], 2), round(rect[2], 2), round(ur[3], 2)])
+            else:
+                scopes.append([round(v, 2) for v in rect])
+            # boxes owned by THIS line (centre inside its vertical range)
+            hits = [bi for bi, b in enumerate(det_boxes)
+                    if box_owner.get(bi) == line_idx and _overlaps(rect, b)] if ln is not None else []
             if ln is None:
                 hits = [bi for bi, b in enumerate(det_boxes) if b == rect[:0] or _overlaps(rect, b)][:1]
             used_any = False
@@ -170,7 +218,16 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
                 if bi in taken:
                     continue
                 b = det_boxes[bi]
-                c = _crop(img, [b[0] - 1.0, b[1] - 1.0, b[2] + 1.0, b[3] + 1.0])
+                y0, y1 = b[1] - 1.0, b[3] + 1.0
+                if line_idx is not None:
+                    # ADR-045: detection boxes are taller than the line (unclip);
+                    # crop within the owning line +-10% so the next line's
+                    # ascenders do not corrupt recognition ("2020 - 2023" was
+                    # read as "2020 3" when the next line started 1 pt below).
+                    lr = line_rects[line_idx]
+                    m = 0.1 * max(1.0, lr[3] - lr[1])
+                    y0, y1 = max(y0, lr[1] - m), min(y1, lr[3] + m)
+                c = _crop(img, [b[0] - 1.0, y0, b[2] + 1.0, y1])
                 if c is None:
                     continue
                 taken.add(bi)
@@ -200,7 +257,7 @@ def run_tiers(text_words: List[dict], full_images: dict, pages: Set[int], sha256
             if text.strip():
                 res.ocr_boxes.append(OcrBox(page=pno, bbox=list(rect), text=text, confidence=round(score, 3)))
                 line_text.setdefault(li, []).append(text)
-        for li, (rect, ln) in enumerate(selected):
+        for li, (rect, ln, _idx) in enumerate(selected):
             if ln is None:
                 continue
             text = " ".join(line_text.get(li, []))

@@ -52,41 +52,63 @@ class Block:
 _SINGLE = re.compile(r"^[^\W\d_]$|^[’'\-]$", re.UNICODE)
 
 
+_PAIR = re.compile(r"^[^\W\d_]{2,5}$", re.UNICODE)  # "OF", "OMP": letters glued by the extractor
+GAP_EM = 0.7       # a fragment joins the run when the gap before it is <= 0.7 em
+                   # (a word break in a letter-spaced heading is wider)
+
+
+def _fragment(t: str) -> bool:
+    return bool(_SINGLE.match(t) or _PAIR.match(t))
+
+
 def merge_letter_spacing(lines, by_id: dict) -> int:
-    """Rewrite line.text for letter-spaced runs; returns the number of merged runs."""
+    """Rewrite line.text for letter-spaced runs; returns the number of merged runs.
+
+    Joins on a font-size-relative gap (<= 0.7 em), not on the gap relative to
+    the previous glyph's width: in "P R O F I L E" the gap after a narrow "I"
+    is twice the gap after an "E", and Stage 4 word boxes are proportional
+    splits of Stage 2 spans, so glyph widths are not reliable. Short fragments
+    the extractor glued together ("OF", "OMP") join a run in which at least
+    half the tokens (and >= 3) are single letters (ADR-045: "P R OF I L E",
+    "EDUCATI ON", "C OMP E T ENCES" were not merged)."""
     merged = 0
     for ln in lines:
         ws = [by_id[i] for i in ln.word_ids if i in by_id]
         if len(ws) < 3:
             continue
         ws.sort(key=lambda w: w.bbox[0])
+        texts = [str(w.text or "").strip() for w in ws]
+        if sum(1 for t in texts if _SINGLE.match(t)) < 3:
+            continue
         out: List[str] = []
-        run: List = []
+        run: List[int] = []
 
         def flush():
             nonlocal merged
-            if len(run) >= 3 and sum(1 for w in run if w.text.strip().isalpha()) >= 3:
-                out.append("".join(w.text.strip() for w in run))
+            singles = sum(1 for i in run if _SINGLE.match(texts[i]))
+            letters = sum(1 for i in run for c in texts[i] if c.isalpha())
+            if len(run) >= 3 and singles >= 3 and singles >= len(run) - singles and letters >= 3:
+                out.append("".join(texts[i] for i in run))
                 merged += 1
             else:
-                out.extend(w.text for w in run)
+                out.extend(ws[i].text for i in run)
             run.clear()
 
-        for w in ws:
-            t = str(w.text or "").strip()
-            if _SINGLE.match(t):
+        for i, t in enumerate(texts):
+            if _fragment(t):
                 if run:
-                    prev = run[-1]
-                    cw = max(1.0, (prev.bbox[2] - prev.bbox[0]))
-                    same_size = (getattr(prev, "size", None) or 0) == (getattr(w, "size", None) or 0)
-                    if w.bbox[0] - prev.bbox[2] <= 1.5 * cw + 0.5 and same_size:
-                        run.append(w)
+                    p = run[-1]
+                    same_size = (getattr(ws[p], "size", None) or 0) == (getattr(ws[i], "size", None) or 0)
+                    em = getattr(ws[i], "size", None) or 0.75 * max(1.0, ws[i].bbox[3] - ws[i].bbox[1])
+                    gap = ws[i].bbox[0] - ws[p].bbox[2]
+                    if same_size and 0 <= gap <= GAP_EM * em:
+                        run.append(i)
                         continue
                     flush()
-                run.append(w)
+                run.append(i)
             else:
                 flush()
-                out.append(w.text)
+                out.append(ws[i].text)
         flush()
         text = " ".join(t for t in out if t)
         if text != ln.text:

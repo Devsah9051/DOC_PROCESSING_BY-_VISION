@@ -892,3 +892,91 @@ Tests: 394 passed (including Postgres-marked tests against a live DB in throwawa
 ### Summary
 1. **Owner-Aware Version Registry:** Replaces global `UNIQUE(sha256, track)` with `UNIQUE(owner, sha256, track)`. Multiple tenants or users uploading identical CVs/documents do not collide, overwrite version sequences, or leak state across boundaries.
 2. **Migration 003:** Automatic idempotent schema migration (`003_owner_aware_versions.sql`) safely applied during DB initialization.
+
+**Correction (2026-11-30, ADR-045):** as committed in `44421e7`, D1 was not working. After
+migration 003 dropped `version_registry_sha256_track_key`, `register_version`'s
+`ON CONFLICT (sha256, track)` raised *"there is no unique or exclusion constraint matching the ON
+CONFLICT specification"* (reproduced on Postgres 16), so every upload on a database initialised by
+`scripts/init_db.py` ended `EXPIRED version_register_error`. The `version_id` was also derived from the
+sha256 only, so two owners still collided on the primary key and the second one fell back to the
+first owner's version. Fixed in ADR-045. D2 (`unified_scoring` corpus diff and default) is **not done**.
+
+---
+
+## Decision ADR-045: Fixes for the issues left open after 44421e7 (Phases A–D) — pipeline_version 1.4.1
+
+**Status:** Implemented (2026-11-30)
+**Scope:** `stages/s2_verify/verdict_engine.py`, `stages/layout_gutters.py`, `stages/layout_blocks.py`,
+`stages/s4_structure.py`, `stages/s1_intake.py`, `app/db.py`, `app/scanner.py`, `scripts/compat/check_contracts.py`,
+`scripts/eval/eval_labelled.py`, `.env.example`, tests (`tests/test_adr045_fixes.py`, 4 stale tests corrected).
+
+### Problems and fixes
+1. **Punctuation dropped from clean text (Phase A3 + B side effect).** A punctuation-only word outside every OCR
+   line became `ICON_GLYPH` even on pages / regions OCR never looked at. With the tiered witness most lines are
+   never recognised, so `|` separators vanished ("Acme Corp | Engineer" → one org) and A3 also dropped every
+   text-font dash ("2020 - 2023" → "2020 2023", "- Built APIs" → "Built APIs"). Fix: the early `ICON_GLYPH`
+   classification is limited to icon fonts and private-use glyphs; a bullet / dash / separator in a text font goes
+   through the normal witness flow (inside an OCR line → corroborated; outside every line of an OCRed region →
+   `ICON_GLYPH`; never OCRed → render witness, trusted). The A3 *rule* is unchanged (weight 0, never NOT_VISIBLE /
+   GARBLED / PRIVATE_USE). No verdict change: ICON_GLYPH has weight 0 either way.
+2. **Gutter columns split the header band.** A full-width name/title line was cut at the column gutter and its tail
+   ("Engineer") was read into the other column. Fix: `layout_gutters.spanning_words` keeps lines that run across a
+   gutter with ordinary word spacing (≤ 1.2 × median char width) whole, in column 0 (Stage 2 reading order and
+   Stage 4 lines). Only active with `column_gutter_detection`.
+3. **Letter-spaced headings ("P R OF I L E", "EDUCATI ON", "C OMP E T ENCES").** The merge measured the gap against
+   the previous glyph's width (a narrow "I" broke the run) and rejected fragments the extractor had glued ("OF").
+   Fix: join on a font-size-relative gap (≤ 0.7 em); fragments of 2–5 letters may join a run in which ≥ 3 and at
+   least half of the tokens are single letters.
+4. **PAGE_FURNITURE false positive.** "Same position on ≥ 2 pages" compared x only, so a body line repeated in two
+   jobs on different pages ("- Automated test suites") was removed as a running header. Fix: same x **and** y
+   (± 4 pt).
+5. **Owner-aware versions (ADR-044 D1).** `register_version` uses `ON CONFLICT DO NOTHING` (no target: works before
+   and after migration 003); `version_id = sha[:16]:sha256(owner)[:8]:v<seq>` (not sealed anywhere, no hash
+   change); a lost CAS looks up the owner's own row first, and the cross-owner fallback is used only on a legacy
+   DB that still enforces `UNIQUE(sha256, track)`.
+6. **Cache and as_of.** A cached output sealed with another day's `as_of` is treated as a miss (R8 / "Present"
+   durations depend on it) and the refreshed result replaces the cache row (`ON CONFLICT … DO UPDATE`). Rows
+   without `as_of` (pre-1.2.0) behave as before.
+7. **Validation gate false alarms.** `COMPAT-W-001` claimed config weight keys corrupt scoring, but
+   `compute_verdict` scores from the `RULES` registry first; the check now verifies the real contract (every emitted
+   rule ID has a `RULES` entry) and reports the legacy weight table as LOW `COMPAT-W-002`. `COMPAT-SC-002` now
+   checks that OCR-only words reach Stages 4/5 with a `word_id` (they do, via `_clean_words`). `COMPAT-LK-001` is
+   skipped (not "out of sync") when `uv` is not installed. `COMPAT-CR-001`: `.env.example` now matches the compose
+   password (a local placeholder, not a secret).
+8. **`app/scanner.py` SyntaxWarning** (`"\/"` invalid escape in the YARA rules string, a future SyntaxError):
+   invalid escapes doubled; the evaluated rules string is byte-identical (checked).
+9. **Tests.** Legacy-row L1 helpers did not exclude the 1.4.0 `structure_blocks` field (a real old row never has
+   it); the OCR_UNAVAILABLE test depended on the local OCR install; the declared-imports test mapped modules
+   through *installed* distributions. All corrected. The labelled-set eval measured sub-section bounds on the
+   parent's heading only; it now uses the section subtree.
+
+10. **Word boxes were an equal split of the span (root cause).** `text_extractor._extract_text_words` divided each
+    span's width equally among its words, ignoring their lengths and the per-character boxes PyMuPDF provides. A
+    word after padding spaces was placed 50+ pt from where it is drawn, so OCR matching (TEXT_SOURCE / MISMATCH),
+    ghost-diff crops (NOT_VISIBLE), columns and entry spans all worked on wrong geometry. Words are now built from
+    `rawdict` character boxes (x-range = union of the word's glyphs; vertical range = the span's; word text
+    unchanged); a char-offset proportional split is the fallback when a span has no char boxes.
+11. **W2/W3 with real OCR** (these paths never ran in the environment where Phase B was written without the
+    model): (a) near-identical detection boxes are deduplicated (IoU > 0.5) - both were recognised and the line
+    entered clean text twice; (b) a detection box belongs only to the line whose vertical range holds its centre
+    (padded line rects reached the next line); (c) each crop is clamped to its line ± 10 % height - detection boxes
+    are taller than the line and the next line's ascenders turned "2020 - 2023" into "2020 3"; (d) the recognised
+    scope of a line is its own word extent (x-padded only) - the padded scope judged the next line's words against
+    this line's OCR text and quarantined a clean CV with TEXT_SOURCE.
+12. **Full-width header lines in the legacy column split** (Stage 2 `_assign_columns` and Stage 4 XY-cut): the
+    same `spanning_words` rule as #2, with crossings tested on both word centres and left edges. With real word
+    boxes the tail of a contact line ("... 81 58") crossed the legacy break and was read into the right column.
+13. **Tests that pinned the old OCR path.** `test_phase1_remaining` audit-page tests now set
+    `ocr_tiered_witness: false` explicitly (they cover the W4 / audit-page fallback).
+14. **C8 frontend:** `frontend/src/components/SectionTree.tsx` - the Sections tab shows level-2 sub-sections nested
+    under their parent, the 1.4.0 section-record fields (original heading → canonical label, detection method,
+    validation status, pages, blocks, confidence) and highlights the section's sealed blocks on a page sketch.
+15. **Running locally on Linux:** `scripts/dev.sh` (Postgres via compose, idempotent `init_db`, backend :8000,
+    frontend :5173). The reference environment is Python 3.11 + `uv sync` (PaddleOCR 3.4.1 / Paddle 3.2.2).
+
+### Results (measured 2026-11-30, Ubuntu, Python 3.11 venv from `uv.lock`, PaddleOCR installed)
+- Labelled synthetic set (20 CVs), real OCR: every field precision 1.0 / recall 1.0 (Phase 0 baseline: bounds 0.85,
+  entry org 0.861, role 0.806). Before #11 it was 0.887 bounds / 0.833 role with one clean CV quarantined.
+- Tests: 487 collected; 478 passed, 9 skipped without a test DB; the 6 Postgres-marked tests pass against
+  `egca_test`.
+- 66-CV corpus gate: see `PROGRESS_REPORT.md` and `docs/benchmarks/2026-11-30-adr045.md`.

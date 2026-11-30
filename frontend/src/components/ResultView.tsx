@@ -3,6 +3,7 @@ import { useJobStore } from "@/store/useJobStore";
 import { LabelBadge } from "@/components/LabelBadge";
 import { AuditLog, RawJson } from "@/components/AuditLog";
 import { ContentTreeView } from "@/components/ContentTree";
+import { SectionTree } from "@/components/SectionTree";
 import { getAuditLog } from "@/lib/api";
 import { shortenHash, formatMs } from "@/utils/format";
 import { ShieldCheck, Layers, List, Code, Shield, Database, FileJson, Network } from "lucide-react";
@@ -128,7 +129,7 @@ export function ResultView() {
 
       <div className="min-w-0">
         {tab === "summary" && <SummaryPanel result={result} verdict={verdict} file_state={file_state} />}
-        {tab === "sections" && <SectionsPanel sections={sections} date_intervals={date_intervals} />}
+        {tab === "sections" && <SectionsPanel sections={sections} date_intervals={date_intervals} blocks={result.structure_blocks} />}
         {tab === "content" && <ContentTreeView tree={result.structure_content_tree} />}
         {tab === "fields" && <FieldsPanel fields={fields} labels={structure_labels} />}
         {tab === "tokens" && <TokensPanel tokens={normalised_tokens} />}
@@ -279,7 +280,7 @@ function StatCard({ label, value, score }: { label: string; value: any; score?: 
   );
 }
 
-function SectionsPanel({ sections, date_intervals }: any) {
+function SectionsPanel({ sections, date_intervals, blocks }: any) {
   return (
     <div className="min-w-0 space-y-5">
       <section className="min-w-0 overflow-hidden rounded-2xl border border-ink-100 bg-white shadow-sm">
@@ -293,43 +294,7 @@ function SectionsPanel({ sections, date_intervals }: any) {
           </span>
         </header>
         {sections.length ? (
-          <div className="grid min-w-0 gap-3 p-3 sm:p-4">
-          {sections.map((s: any, i: number) => (
-            <article key={i} className="min-w-0 rounded-xl border border-ink-100 bg-ink-50/40 p-3 transition-colors hover:border-brand-200 hover:bg-white sm:p-4">
-              <div className="flex min-w-0 flex-wrap items-start gap-2">
-                <h5 className="min-w-0 flex-1 break-words text-sm font-semibold text-ink-900">
-                  {s.name || `Section ${i + 1}`}
-                </h5>
-                {s.line_class && (
-                  <span className="max-w-full break-words rounded-full border border-brand-100 bg-brand-50 px-2 py-0.5 text-[10px] font-medium text-brand-700">
-                    {s.line_class}
-                  </span>
-                )}
-              </div>
-              <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-ink-700">
-                {s.text || "No section text available."}
-              </p>
-              <div className="mt-4 grid min-w-0 grid-cols-2 gap-2 border-t border-ink-100 pt-3 sm:grid-cols-3">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-medium uppercase tracking-wide text-ink-400">Words</div>
-                  <div className="mt-0.5 break-words text-xs font-medium text-ink-700">{s.word_ids?.length ?? 0}</div>
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-medium uppercase tracking-wide text-ink-400">Lines</div>
-                  <div className="mt-0.5 break-words text-xs font-medium text-ink-700">
-                    {s.start_line ?? "—"}–{s.end_line ?? "—"}
-                  </div>
-                </div>
-                <div className="min-w-0">
-                  <div className="text-[10px] font-medium uppercase tracking-wide text-ink-400">Bounds</div>
-                  <div className="mt-0.5 break-words font-mono text-[10px] text-ink-600">
-                    {s.bbox?.length ? `[${s.bbox.map((n: any) => Math.round(n ?? 0)).join(", ")}]` : "—"}
-                  </div>
-                </div>
-              </div>
-            </article>
-          ))}
-          </div>
+          <SectionTree sections={sections} blocks={blocks} />
         ) : (
           <p className="p-5 text-sm text-ink-500">No sections were extracted.</p>
         )}

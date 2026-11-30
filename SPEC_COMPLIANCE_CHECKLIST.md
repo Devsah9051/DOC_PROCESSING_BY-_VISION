@@ -306,4 +306,4 @@
 | 10 Contracts | 0% | Not implemented |
 | 11 Failures | ~60% | FAILED not QUARANTINE for bugs; fail-fast DB pattern in all stage try/except |
 | 12 Performance | ~15% | Result cache; WordIndex O(1) lookup; no benchmark |
-| 15 Tests | ~75% | 394 tests (394 passed, 0 skipped with a reachable DB) |
+| 15 Tests | ~75% | 487 tests (478 passed, 9 skipped without a test DB, 0 failed; see PROGRESS_REPORT.md) |

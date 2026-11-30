@@ -34,8 +34,8 @@ rule pdf_javascript_high {
         description = "Detects embedded JavaScript in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $js = /\/JS[\s\/<>\[\]()%]/
-        $javascript = /\/JavaScript[\s\/<>\[\]()%]/
+        $js = /\\/JS[\\s\\/<>\\[\\]()%]/
+        $javascript = /\\/JavaScript[\\s\\/<>\\[\\]()%]/
     condition:
         any of them
 }
@@ -45,7 +45,7 @@ rule pdf_openaction_informational {
         description = "Detects PDF OpenAction (Informational - scan only)"
         severity = "Informational"
     strings:
-        $openaction = /\/OpenAction\s*/
+        $openaction = /\\/OpenAction\\s*/
     condition:
         $openaction
 }
@@ -55,7 +55,7 @@ rule pdf_launch_high {
         description = "Detects PDF Launch action (High - quarantine)"
         severity = "High"
     strings:
-        $launch = /\/Launch[\s\/<>\[\]()%]/
+        $launch = /\\/Launch[\\s\\/<>\\[\\]()%]/
     condition:
         $launch
 }
@@ -65,7 +65,7 @@ rule pdf_richmedia_high {
         description = "Detects RichMedia in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $richmedia = /\/RichMedia[\s\/<>\[\]()%]/
+        $richmedia = /\\/RichMedia[\\s\\/<>\\[\\]()%]/
     condition:
         $richmedia
 }
@@ -75,7 +75,7 @@ rule pdf_embeddedfile_high {
         description = "Detects EmbeddedFiles in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $embeddedfiles = /\/EmbeddedFiles[\s\/<>\[\]()%]/
+        $embeddedfiles = /\\/EmbeddedFiles[\\s\\/<>\\[\\]()%]/
     condition:
         $embeddedfiles
 }
@@ -85,7 +85,7 @@ rule pdf_xfa_high {
         description = "Detects XFA forms in PDF (High - quarantine)"
         severity = "High"
     strings:
-        $xfa = /\/XFA[\s\/<>\[\]()%]/
+        $xfa = /\\/XFA[\\s\\/<>\\[\\]()%]/
     condition:
         $xfa
 }
@@ -95,7 +95,7 @@ rule pdf_aa_high {
         description = "Detects PDF AA (Additional Actions) (High - quarantine)"
         severity = "High"
     strings:
-        $aa = /\/AA[\s\/<>\[\]()%]/
+        $aa = /\\/AA[\\s\\/<>\\[\\]()%]/
     condition:
         $aa
 }
@@ -105,10 +105,10 @@ rule pdf_annotations_medium {
         description = "Detects PDF Annotations (Informational - scan only)"
         severity = "Informational"
     strings:
-        $annot = /\/Annot\s*/
-        $widget = /\/Widget\s*/
-        $film = /\/Film\s*/
-        $sound = /\/Sound\s*/
+        $annot = /\\/Annot\\s*/
+        $widget = /\\/Widget\\s*/
+        $film = /\\/Film\\s*/
+        $sound = /\\/Sound\\s*/
     condition:
         any of them
 }
@@ -118,7 +118,7 @@ rule pdf_metadata_medium {
         description = "Detects PDF Metadata/XMP (Informational - scan only)"
         severity = "Informational"
     strings:
-        $metadata = /\/Metadata\s*/
+        $metadata = /\\/Metadata\\s*/
     condition:
         $metadata
 }
@@ -128,7 +128,7 @@ rule pdf_acroform_medium {
         description = "Detects PDF AcroForm (Informational - scan only)"
         severity = "Informational"
     strings:
-        $acroform = /\/AcroForm\s*/
+        $acroform = /\\/AcroForm\\s*/
     condition:
         $acroform
 }
