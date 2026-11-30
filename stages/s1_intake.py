@@ -52,6 +52,8 @@ class IntakeContext:
     # ADR-041 A1: original (unsanitised) filename - audit payload only
     original_filename: str = ""
     text_encoding: Optional[str] = None
+    # ADR-047: "image:png" etc. when the upload was an image converted to PDF
+    source_format: str = ""
 
 
 def sha256_of(data: bytes) -> str:
@@ -144,6 +146,22 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
             original_filename=original_filename,
         )
     file_type = pre.content_type
+    source_format = ""
+    if file_type == "image":
+        # ADR-047: decode under the pixel / page budget, re-encode into a clean PDF
+        from stages.s1_image import ImageIntakeError, image_to_pdf, sniff_image
+        try:
+            conv = image_to_pdf(file_bytes, cfg.max_pixels, cfg.max_pages)
+        except ImageIntakeError as e:
+            return IntakeContext(
+                outcome="REJECTED", sha256=sha, size_bytes=size_bytes, filename=filename,
+                file_type="image", track=track,
+                version_id="", version_seq=0, uploaded_at=uploaded_at,
+                reason=e.reason, original_filename=original_filename,
+            )
+        source_format = f"image:{sniff_image(file_bytes)}"
+        file_bytes = conv.pdf_bytes
+        file_type = "pdf"
     scan_bytes = file_bytes
     if file_type == "text" and pre.text_encoding not in (None, "utf-8"):
         # UTF-8 BOM / UTF-16: downstream stages read normalised UTF-8 text
@@ -496,7 +514,7 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
             version_id=version_id, version_seq=version_seq, uploaded_at=uploaded_at,
             page_count=page_count, encrypted=encrypted,
             original_filename=original_filename, text_encoding=pre.text_encoding,
-            cache_hit=False, cached_output=None, doc=doc,
+            cache_hit=False, cached_output=None, doc=doc, source_format=source_format,
             sanitized_artifact=artifact,
             scan_findings=all_findings,
         )
@@ -524,7 +542,7 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         version_id=version_id, version_seq=version_seq, uploaded_at=uploaded_at,
         page_count=page_count, encrypted=encrypted,
         original_filename=original_filename, text_encoding=pre.text_encoding,
-        cache_hit=False, cached_output=None, doc=doc,
+        cache_hit=False, cached_output=None, doc=doc, source_format=source_format,
         sanitized_artifact=passthrough_artifact,
         scan_findings=[],
     )

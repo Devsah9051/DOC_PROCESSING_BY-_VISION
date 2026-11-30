@@ -229,7 +229,7 @@ def test_stage2_parse_status_sealed(clean_pdf):
     import app.pipeline as pl
     from app.verifier import verify_l1_integrity, recompute_report_hash
     out = pl.run_phase1(clean_pdf, "cv.pdf", "u-ps")
-    assert out.versions["pipeline_version"] in ("1.3.0", "1.4.0", "1.4.1", "1.5.0")
+    assert out.versions["pipeline_version"] in ("1.3.0", "1.4.0", "1.4.1", "1.5.0", "1.6.0")
     assert out.stage2_parse_status in ("PARSED", "PARSED_WITH_WARNINGS", "PARTIAL")
     stored = Phase1Output.model_validate(json.loads(out.model_dump_json()))
     assert verify_l1_integrity(stored).passed

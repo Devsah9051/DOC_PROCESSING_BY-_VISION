@@ -4,15 +4,17 @@ import { LabelBadge } from "@/components/LabelBadge";
 import { AuditLog, RawJson } from "@/components/AuditLog";
 import { ContentTreeView } from "@/components/ContentTree";
 import { SectionTree } from "@/components/SectionTree";
+import { ProfileView } from "@/components/ProfileView";
+import { DocumentView } from "@/components/DocumentView";
 import { getAuditLog } from "@/lib/api";
 import { shortenHash, formatMs } from "@/utils/format";
-import { ShieldCheck, Layers, List, Code, Shield, Database, FileJson, Network } from "lucide-react";
+import { ShieldCheck, Layers, List, Code, Shield, Database, FileJson, Network, UserRound, FileImage } from "lucide-react";
 
 export function ResultView() {
   const result = useJobStore((s) => s.result);
-  const [tab, setTab] = useState<"summary" | "sections" | "content" | "fields" | "tokens" | "structure" | "audit" | "raw">(
-    "summary"
-  );
+  const [tab, setTab] = useState<
+    "profile" | "document" | "summary" | "sections" | "content" | "fields" | "tokens" | "structure" | "audit" | "raw"
+  >("profile");
   const [auditLog, setAuditLog] = useState<Awaited<ReturnType<typeof getAuditLog>> | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
@@ -47,7 +49,9 @@ export function ResultView() {
   }
 
   const tabs: { id: string; label: string; icon: React.ElementType }[] = [
-    { id: "summary", label: "Summary", icon: ShieldCheck },
+    { id: "profile", label: "Profile", icon: UserRound },
+    { id: "document", label: "Document", icon: FileImage },
+    { id: "summary", label: "Verification", icon: ShieldCheck },
     { id: "sections", label: "Sections", icon: Layers },
     { id: "content", label: "Content Tree", icon: Network },
     { id: "fields", label: "Fields", icon: List },
@@ -112,6 +116,7 @@ export function ResultView() {
         ))}
       </div>
 
+{tab !== "profile" && tab !== "document" && (
       <div className="grid min-w-0 grid-cols-1 gap-3 rounded-xl border border-ink-100 bg-ink-50/70 p-3 text-xs sm:grid-cols-2 sm:items-start sm:p-4">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="mr-1 font-semibold text-ink-700">Provenance</span>
@@ -126,8 +131,11 @@ export function ResultView() {
           ))}
         </div>
       </div>
+      )}
 
       <div className="min-w-0">
+        {tab === "profile" && <ProfileView onShowDocument={() => setTab("document")} />}
+        {tab === "document" && <DocumentView />}
         {tab === "summary" && <SummaryPanel result={result} verdict={verdict} file_state={file_state} />}
         {tab === "sections" && <SectionsPanel sections={sections} date_intervals={date_intervals} blocks={result.structure_blocks} />}
         {tab === "content" && <ContentTreeView tree={result.structure_content_tree} />}

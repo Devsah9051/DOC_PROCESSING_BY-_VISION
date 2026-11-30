@@ -1,4 +1,4 @@
-pipeline_version: "1.5.0"  # 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A
+pipeline_version: "1.6.0"  # 1.6.0: ADR-047 real-life resumes (image intake, OCR typography, margin headings, entry fallback); 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A
 #  # 1.3.0: ADR-041 Phase A (stage2_parse_status sealed, F4 real page sizes, DOCX paragraph text)
 #  # 1.2.0: as_of / seal key id / typed-entry attestation (ADR-040); 1.1.0: canonical early-exit seal (ADR-038)
 rules_version: "1.1.0"
@@ -134,7 +134,7 @@ circuit_open_seconds: 60
 
 # OCR service (ADR-027)
 ocr_timeout: 30
-allowed_extensions: [".pdf", ".docx", ".txt"]   # ADR-041 A1: Stage 1 extension allowlist
+allowed_extensions: [".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"]   # ADR-041 A1: Stage 1 extension allowlist
 structure_margin_pt: 40.0         # ADR-041 A6: F4 margin (real page sizes)
 structure_max_pt_per_char: 15.0   # ADR-041 A6: F5 character-spacing limit
 structure_segmentation: blocks  # ADR-043: blocks (layout -> heading styles -> sections) | lines (legacy)

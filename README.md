@@ -161,11 +161,13 @@ npm run build      # production build (dist/)
 See [Configuration (generated)](#configuration-generated).
 
 ## Test Count
-**539 tests** collected (2026-11-30, ADR-046): 529 passed, 10 skipped without a test DB, 0 failed; the
+**554 tests** collected (2026-12-01, ADR-047): 544 passed, 10 skipped without a test DB, 0 failed; the
 Postgres-marked tests pass with `TEST_DATABASE_URL` pointing at a `*_test` database. Reference environment:
 Python 3.11 + `uv sync` (PaddleOCR 3.4.1 / Paddle 3.2.2). Run locally on Linux with `scripts/dev.sh`; status and
-measurements in `PROGRESS_REPORT.md`. Adversarial / extraction suites: `scripts/eval/csv_suite.py` (resumes rendered
-from `resume_data.csv` + 16 attack techniques), `scripts/eval/attack_pdfs.py` (30 hand-built evasion cases).
+measurements in `PROGRESS_REPORT.md`. Suites: `scripts/eval/real_eval.py` (hand-labelled real resumes, local only),
+`scripts/eval/csv_suite.py` (resumes rendered from `resume_data.csv` + 16 attack techniques),
+`scripts/eval/attack_pdfs.py` (30 hand-built evasion cases), `scripts/eval/eval_labelled.py` (20 synthetic CVs).
+Uploads: PDF, DOCX, TXT and images (PNG, JPEG, TIFF, BMP; converted to PDF at intake).
 
 ```bash
 # Postgres-marked tests run only against a database whose name ends in _test (tests/pg_guard.py)
@@ -177,7 +179,7 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 <!-- config-table:start -->
 | Key | Default | Notes |
 |---|---|---|
-| `pipeline_version` | 1.5.0 | 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
+| `pipeline_version` | 1.6.0 | 1.6.0: ADR-047 real-life resumes (image intake, OCR typography, margin headings, entry fallback); 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
 | `rules_version` | 1.1.0 |  |
 | `dpi` | 150 |  |
 | `max_bytes` | 10000000 |  |
@@ -244,7 +246,7 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 | `unified_scoring` | false | ADR-039 P2-13: Stage 3 scores with the Stage 2 RULES weights (default off) |
 | `structure_segmentation` | blocks | ADR-043: blocks (layout -> heading styles -> sections) / lines (legacy) |
 | `column_gutter_detection` | false | ADR-039 P3-21: per-page vertical-whitespace gutter columns (default off) |
-| `allowed_extensions` | [".pdf", ".docx", ".txt"] | ADR-041 A1: Stage 1 extension allowlist |
+| `allowed_extensions` | (list, 9 entries - see config.yaml) | ADR-041 A1: Stage 1 extension allowlist |
 | `structure_margin_pt` | 40.0 | ADR-041 A6: F4 margin (real page sizes) |
 | `structure_max_pt_per_char` | 15.0 | ADR-041 A6: F5 character-spacing limit |
 | `job_ttl_seconds` | 3600 | ADR-039 P3-17: evict finished in-memory jobs after this many seconds |

@@ -18,7 +18,8 @@ SECTION_ALIASES: Dict[str, List[str]] = {
     "contact": ["contact", "personal details", "personal information"],
     "summary": ["summary", "professional summary", "profile", "objective", "career objective",
                 "career overview", "executive summary", "summary of qualifications", "professional profile",
-                "about me", "highlights", "career summary", "personal statement", "executive profile"],
+                "about me", "highlights", "career summary", "personal statement", "executive profile",
+                "qualifications profile", "profile summary", "career profile"],
     "experience": ["experience", "work experience", "employment", "professional experience", "work history",
                    "responsibilities", "missions", "career history", "employment history",
                    "professional background", "relevant experience", "internships", "internship"],
@@ -29,13 +30,16 @@ SECTION_ALIASES: Dict[str, List[str]] = {
     "skills": ["skills", "technical skills", "core competencies", "expertise",
                "requirements", "qualifications required", "qualifications", "core qualifications",
                "skill highlights", "technical proficiencies", "areas of expertise", "key skills", "competencies",
-               "it skills", "computer skills", "soft skills", "skills and abilities", "technical expertise"],
+               "it skills", "computer skills", "soft skills", "skills and abilities", "technical expertise",
+               "strengths", "key strengths", "core strengths", "capabilities", "additional capabilities",
+               "key skills and competencies", "technical skills and tools"],
     "certifications": ["certifications", "certificates", "licenses", "training", "courses",
                        "licenses and certifications", "certifications and licenses", "professional development"],
-    "projects": ["projects", "key projects", "selected projects"],
+    "projects": ["projects", "key projects", "selected projects", "portfolio", "academic projects",
+                 "personal projects"],
     "publications": ["publications", "research publications", "papers", "presentations"],
     "awards": ["awards", "honors", "achievements", "accomplishments", "honors and awards", "awards and honors",
-               "recognition"],
+               "recognition", "honor societies", "honours", "honors and activities"],
     "references": ["references", "professional references"],
 }
 
@@ -86,7 +90,22 @@ for canon, aliases in SECTION_ALIASES.items():
 # long run of address characters without "@" is not retried from every offset
 # (was quadratic: 20 k chars took 2.1 s)
 EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}")
-PHONE_RE = re.compile(r"\+?\d[\d\s().-]{6,}\d")
+# ADR-047: a number never runs across a line break (a ZIP code on the address
+# line was glued to the phone below it) and may open with "(" ("(555) 123-4567"
+# was read as "555) 123-4567")
+PHONE_RE = re.compile(r"\+?\(?\d[\d \t().\-\u2013]{6,}\d")
+_PHONE_PREFIX_RE = re.compile(r"^[\d()+\s.\-]{7,}?[\-\u2013\u2014|:]+(?=[A-Za-z])")
+
+
+OCR_EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@@?[A-Za-z0-9-]{1,63}(?:[.,][A-Za-z0-9-]{1,63})*[.,][A-Za-z]{2,6}\b")
+
+
+def clean_email(raw: str) -> str:
+    """OCR / layout glue in front of an address: "(555)123-4567-jane@x.com" ->
+    "jane@x.com"; a trailing full stop is dropped."""
+    local, _, domain = raw.partition("@")
+    local = _PHONE_PREFIX_RE.sub("", local)
+    return f"{local}@{domain.rstrip('.')}" if local and domain else raw
 MONTH_YEAR_RE = re.compile(r"\b([A-Za-z]+)\s+(\d{4})\b")
 URL_RE = re.compile(r"https?://[^\s<>\"]+|www\.[^\s<>\"]+")
 LINKEDIN_RE = re.compile(r"linkedin\.com/in/[^\s<>\"]+", re.IGNORECASE)
@@ -700,14 +719,10 @@ def _is_heading_line(line: Line, body_median_size: Optional[float], cfg) -> bool
     signals = 0
 
     # Signal 1: Alias match (strong)
-    alias_match = False
-    canonical = _ALIAS_TO_CANONICAL.get(text_l)
-    if not canonical:
-        for alias, canon in _ALIAS_TO_CANONICAL.items():
-            if text_l == alias or text_l.startswith(alias + " ") or text_l.startswith(alias + ":"):
-                canonical = canon
-                alias_match = True
-                break
+    # ADR-047: same alias rule as section naming (_canonical_for). The loose
+    # "starts with an alias" test here made job titles and body lines count as
+    # strong heading evidence ("Contact Center Representative").
+    canonical = _canonical_for(line.text)
     if canonical:
         signals += 2  # alias match counts double as "strong" signal
 
@@ -755,6 +770,19 @@ _DATE_SEGMENT_RE = re.compile(
     r"\b(?:19|20)\d{2}\b|\b(?:present|current|now|till date|to date|ongoing)\b|\b\d{1,2}[/.-]\d{2,4}\b",
     re.IGNORECASE,
 )
+
+
+def _margin_heading_like(text: str) -> bool:
+    """Short text that is a section heading by alias, or an ALL-CAPS label of
+    1-3 words (the first line of a heading stacked over two lines)."""
+    t = text.strip().rstrip(":").strip()
+    if not t or len(t) > 40:
+        return False
+    if _canonical_for(t):
+        return True
+    letters = [c for c in t if c.isalpha()]
+    return (len(letters) >= 4 and all(c.isupper() for c in letters) and len(t.split()) <= 3
+            and not any(ch.isdigit() for ch in t))
 
 
 def _build_lines(word_records, cfg) -> List[Line]:
@@ -843,6 +871,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
     # from being misclassified as a column split.
     # ------------------------------------------------------------------
     page_col_breaks: Dict[int, List[float]] = {}
+    page_col_regions: Dict[int, List[Tuple[float, float, float]]] = {}
 
     for pg in sorted(page_words):
         mh = page_median_height.get(pg, 12.0)
@@ -853,6 +882,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
         # We use the x0 of the RIGHT word (column start) rather than the
         # midpoint, so clustering is robust when the left-column width varies.
         gutter_x0s: List[float] = []
+        gap_ys: Dict[float, List[float]] = {}
         right_text: Dict[float, List[str]] = {}
         for bk, bwrs in raw_bands.items():
             if bk[0] != pg:
@@ -862,6 +892,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
                 gap = bwrs_x[i].bbox[0] - bwrs_x[i - 1].bbox[2]
                 if gap >= min_gutter:
                     gutter_x0s.append(bwrs_x[i].bbox[0])
+                    gap_ys.setdefault(bwrs_x[i].bbox[0], []).append(bk[1])
                     # the band's text right of the gap, up to the next wide gap
                     seg = [bwrs_x[i].text]
                     for j in range(i + 1, len(bwrs_x)):
@@ -903,13 +934,37 @@ def _build_lines(word_records, cfg) -> List[Line]:
             right = sum(len(w.text) for w in page_words.get(pg, []) if w.bbox[0] >= bp)
             if right < COLUMN_MIN_SIDE_SHARE * page_chars or page_chars - right < COLUMN_MIN_SIDE_SHARE * page_chars:
                 continue
+            # ADR-047: a left "column" made of section labels is a heading MARGIN,
+            # not a column (reading it first put every heading before every body
+            # line). Margin headings are split off their body line instead.
+            left_segs = []
+            for bk, bwrs in raw_bands.items():
+                if bk[0] != pg:
+                    continue
+                lw = [w for w in sorted(bwrs, key=lambda w: w.bbox[0]) if w.bbox[2] <= bp]
+                if lw:
+                    left_segs.append(" ".join(w.text for w in lw))
+            if left_segs and sum(_margin_heading_like(t) for t in left_segs) >= 0.7 * len(left_segs):
+                continue
             breaks.append(bp)
+            # ADR-047: LOCAL columns. A gutter that exists only over part of the
+            # page (a two-column skills grid inside a one-column resume) splits
+            # columns only there; elsewhere the page stays one column.
+            ys = [y for x in cl for y in gap_ys.get(x, [])]
+            pys = [w.bbox[1] for w in page_words.get(pg, [])]
+            p_lo, p_hi = (min(pys), max(pys)) if pys else (0.0, 0.0)
+            r_lo, r_hi = min(ys) - 1.5 * mh, max(ys) + 1.5 * mh
+            if p_hi > p_lo and (r_hi - r_lo) >= 0.6 * (p_hi - p_lo):
+                r_lo, r_hi = float("-inf"), float("inf")
+            page_col_regions.setdefault(pg, []).append((bp, r_lo, r_hi))
         page_col_breaks[pg] = sorted(breaks)
 
     if _gutter:
         # ADR-039 P3-21: columns from vertical whitespace gutters, per page
         from stages.layout_gutters import page_gutter_breaks
         page_col_breaks = page_gutter_breaks(word_records)
+        page_col_regions = {pg: [(bp, float("-inf"), float("inf")) for bp in bps]
+                            for pg, bps in page_col_breaks.items()}
 
     # ADR-045: full-width lines (name/title/contact header band) stay whole in
     # column 0 for BOTH column methods; with real word boxes the tail of a
@@ -920,9 +975,19 @@ def _build_lines(word_records, cfg) -> List[Line]:
     for pg, pws in page_words.items():
         _full_width |= spanning_words(pws, page_col_breaks.get(pg, []))
 
-    def _col_id(pg: int, x0: float) -> int:
-        breaks = page_col_breaks.get(pg, [])
-        return sum(1 for bp in breaks if x0 >= bp)
+    def _col_id(pg: int, x0: float, y: Optional[float] = None) -> int:
+        regs = page_col_regions.get(pg)
+        if regs is None:
+            return sum(1 for bp in page_col_breaks.get(pg, []) if x0 >= bp)
+        return sum(1 for bp, lo, hi in regs if x0 >= bp and (y is None or lo <= y <= hi))
+
+    def _region_anchor(pg: int, y: float) -> float:
+        """Reading-order anchor: lines inside a local column region sort as a
+        block at the region's top; page-wide columns keep column-major order."""
+        for bp, lo, hi in page_col_regions.get(pg, []):
+            if lo <= y <= hi:
+                return lo
+        return y
 
     # ------------------------------------------------------------------
     # Step 4: Assign each word to (page, y_rep, col_id) and build Lines.
@@ -935,19 +1000,68 @@ def _build_lines(word_records, cfg) -> List[Line]:
             if id(wr) in _full_width:
                 cid = 0
             else:
-                cid = _col_id(pg, (wr.bbox[0] + wr.bbox[2]) / 2.0 if _gutter else wr.bbox[0])
+                cid = _col_id(pg, (wr.bbox[0] + wr.bbox[2]) / 2.0 if _gutter else wr.bbox[0], y_rep)
             lk = (pg, y_rep, cid)
             line_dict.setdefault(lk, []).append(wr)
 
-    sorted_keys = sorted(line_dict.keys(), key=lambda k: (k[0], k[2], k[1]))
+    sorted_keys = sorted(line_dict.keys(), key=lambda k: (k[0], _region_anchor(k[0], k[1]), k[2], k[1]))
 
     lines: List[Line] = []
     # Track prev_y1 per (page, col_id) for per-column gap_before
     prev_y1_map: Dict[Tuple[int, int], float] = {}
 
+    # ADR-047: margin headings. Many resumes put the section heading in a left
+    # margin column on the SAME baseline as the first body line ("SKILLS   Python,
+    # SQL ..."). Both landed in one line, so the heading was never seen (one
+    # scanned real resume lost 5 of 6 sections). A line is split at a wide gap
+    # when the words before it look like a heading.
+    # x positions where lines start, per page: in a margin-heading layout the
+    # body after the gap starts at the SAME x as the other body lines
+    line_starts: Dict[int, List[float]] = {}
+    for (pg_, _y), bwrs in raw_bands.items():
+        if bwrs:
+            xs_ = sorted(w.bbox[0] for w in bwrs)
+            line_starts.setdefault(pg_, []).append(xs_[0])
+            # a band may already hold "HEADING   body": its second segment start counts too
+            ws_ = sorted(bwrs, key=lambda w: w.bbox[0])
+            for a_, b_ in zip(ws_, ws_[1:]):
+                if b_.bbox[0] - a_.bbox[2] >= 18.0:
+                    line_starts[pg_].append(b_.bbox[0])
+                    break
+
+    def _segments(wrs):
+        if len(wrs) < 2:
+            return [wrs]
+        hts = sorted(max(1.0, w.bbox[3] - w.bbox[1]) for w in wrs)
+        min_gap = max(18.0, 2.0 * hts[len(hts) // 2])
+        for k in range(1, len(wrs)):
+            gap = wrs[k].bbox[0] - wrs[k - 1].bbox[2]
+            # two separate OCR text-line boxes on one baseline: OCR already saw a
+            # break there, so a smaller gap is enough
+            ocr_break = (getattr(wrs[k], "ocr_line", None) is not None
+                         and getattr(wrs[k], "ocr_line", None) != getattr(wrs[k - 1], "ocr_line", None))
+            if gap < (min(min_gap, max(6.0, 0.8 * hts[len(hts) // 2])) if ocr_break else min_gap):
+                continue
+            left = " ".join(w.text for w in wrs[:k]).strip()
+            # an ALL-CAPS label with no section alias must also look emphasised
+            # (bold / larger than the rest of the line): a grid of capitalised
+            # skill names ("PYTHON    SQL") is not a heading margin
+            emphasised = any(getattr(w, "bold", False) for w in wrs[:k]) or (
+                max((w.size or 0) for w in wrs[:k]) > 1.1 * max(1e-6, max((w.size or 0) for w in wrs[k:])))
+            rx = wrs[k].bbox[0]
+            aligned = sum(1 for x in line_starts.get(getattr(wrs[k], "page", 0), []) if abs(x - rx) <= 6.0)
+            if _margin_heading_like(left) and (_canonical_for(left) or emphasised) and aligned >= 4:
+                return [wrs[:k], wrs[k:]]
+            return [wrs]
+        return [wrs]
+
+    split_keys = []
     for key in sorted_keys:
+        for seg_i, seg in enumerate(_segments(sorted(line_dict[key], key=lambda w: round(w.bbox[0])))):
+            split_keys.append((key, seg))
+
+    for key, wrs in split_keys:
         pg, y_rep, col_id = key
-        wrs = sorted(line_dict[key], key=lambda w: round(w.bbox[0]))
 
         text_parts = [w.text for w in wrs if w.text.strip()]
         text = " ".join(text_parts)
@@ -1065,6 +1179,7 @@ _HEADING_SUFFIX_OK = {
     "history", "summary", "details", "information", "info", "overview", "profile", "section",
     "highlights", "background", "record", "list", "and achievements", "& achievements",
 }
+_FUZZY_ALIASES = [a for a in _ALIAS_TO_CANONICAL if len(a) >= 5]
 ROLE_WORDS = frozenset("""
 engineer developer manager analyst representative specialist coordinator assistant supervisor clerk accountant
 teacher nurse consultant director officer intern associate administrator technician designer architect lead head
@@ -1124,7 +1239,25 @@ def _canonical_for(text: str, allow_contains: bool = False) -> Optional[str]:
             # ("Requirements Analysis" is a skill line, not a heading)
             if m and m.start() > 0:
                 return _ALIAS_TO_CANONICAL[alias]
-    return None
+    return _fuzzy_alias(text_l)
+
+
+def _fuzzy_alias(text_l: str) -> Optional[str]:
+    """ADR-047: OCR misreads headings ("EXPERlENCE", "Educat1on", "SKILLS:" with
+    a stray mark). A short line (<= 4 words, >= 5 letters) within ratio 88 of an
+    alias of >= 5 letters maps to it. Exact matching above always wins."""
+    from rapidfuzz import fuzz, process
+    t = re.sub(r"[^a-zà-ÿ& ]+", "", text_l.replace("1", "i").replace("0", "o")).strip()
+    if len(t) < 5 or len(t.split()) > 4:
+        return None
+    hit = _ALIAS_TO_CANONICAL.get(t)
+    if hit:
+        return hit
+    best = process.extractOne(t, _FUZZY_ALIASES, scorer=fuzz.ratio, score_cutoff=88)
+    return _ALIAS_TO_CANONICAL[best[0]] if best else None
+
+
+_HEADING_SMALL_WORDS = {"of", "and", "&", "in", "for", "the", "to", "at", "on", "de", "et", "des", "du", "la", "le"}
 
 
 def _has_typography_heading_signal(line: Line, body_median_size: Optional[float], cfg) -> bool:
@@ -1142,6 +1275,15 @@ def _has_typography_heading_signal(line: Line, body_median_size: Optional[float]
     alpha = [c for c in text if c.isalpha()]
     caps = bool(alpha) and sum(c.isupper() for c in alpha) / len(alpha) >= 0.7
     bold = line.bold_ratio is not None and line.bold_ratio >= 0.6
+    # ADR-047: a heading reads like one - it starts with a capital, most of its
+    # words are capitalised and it is not a list. OCR size / bold are estimates
+    # (line height, ink density), so lowercase body fragments and comma lists
+    # ("Python, SQL, Excel") were promoted to headings on scanned resumes.
+    words = [w for w in re.findall(r"[^\W\d_][\w'&/-]*", text)]
+    if not words or not words[0][0].isupper() or text.count(",") > 1:
+        return False
+    if sum(1 for w in words if w[0].isupper() or w.lower() in _HEADING_SMALL_WORDS) < 0.75 * len(words):
+        return False
     return bool(big or (bold and caps))
 
 
@@ -1272,6 +1414,57 @@ def _segment_sections(
     return sections, rule_flags
 
 
+_NAME_WORD_RE = re.compile(r"^(?:[A-ZÀ-Ý][a-zà-ÿ]*(?:['’\-][A-ZÀ-Ý]?[a-zà-ÿ]+)*(?:[A-ZÀ-Ý][a-zà-ÿ]+)?\.?|[A-ZÀ-Ý][A-ZÀ-Ý'’\-]+)$")
+_NAME_STOP = {"curriculum", "vitae", "resume", "résumé", "cv", "page", "contact", "profile"}
+
+
+def _name_like(text: str) -> bool:
+    words = text.replace(",", " ").split()
+    if not 2 <= len(words) <= 5 or any(ch.isdigit() for ch in text) or "@" in text:
+        return False
+    if not all(_NAME_WORD_RE.match(w) for w in words):
+        return False
+    if sum(len(w.strip(".")) > 1 for w in words) < 2:
+        return False
+    low = {w.lower().strip(".") for w in words}
+    if low & (ROLE_WORDS | _ORG_WORDS | _NAME_STOP | _SENIORITY):
+        return False
+    return _canonical_for(text) is None and not URL_RE.search(text)
+
+
+def _name_prefix(text: str) -> str:
+    """Leading name-shaped words of a line that continues with other content."""
+    out = []
+    for tok in text.split():
+        if any(ch.isdigit() for ch in tok) or "@" in tok or tok in ("|", "\u2022", "-", "\u2013", "\u2014", "/", ":"):
+            break
+        out.append(tok.rstrip(",|:;"))
+        if tok.endswith((",", "|", ":", ";")) or len(out) == 4:
+            break
+    return " ".join(out)
+
+
+_LIST_SECTIONS = {"skills", "languages", "interests", "certifications"}
+_ENTRY_SECTIONS = {"experience", "education", "projects", "volunteering", "certifications", "awards",
+                   "publications"}
+
+
+def _entry_header_like(text: str, lines: List[Line], i: int) -> bool:
+    # section headings practically never carry a separator or a comma
+    # ("Wells Fargo - Dallas, TX", "Acme | Analyst")
+    if re.search(r"\s[-\u2013\u2014|]\s?|[-\u2013\u2014|]\s|,", text):
+        return True
+    words = set(re.findall(r"[a-z][a-z\-]*", text.lower()))
+    if words & (ROLE_WORDS | _SENIORITY | _ORG_WORDS):
+        return True
+    if _EDU_DEGREE_RE.search(text) or _EDU_INST_RE.search(text):
+        return True
+    for ln in lines[i + 1:i + 4]:
+        if range_matches(ln.text) or _DATE_SEGMENT_RE.search(ln.text or ""):
+            return True
+    return False
+
+
 def _segment_sections_blocks(lines: List[Line], cfg, line_pitch: Optional[float], word_records):
     """ADR-043 C1-C5: layout blocks -> per-document heading styles -> sections
     with levels and parents. Returns (sections, rule_flags, block records, name text)."""
@@ -1340,6 +1533,19 @@ def _segment_sections_blocks(lines: List[Line], cfg, line_pitch: Optional[float]
             full = " ".join(parts)
             label, method, conf = classify_heading(full, _ALIAS_TO_CANONICAL, _canonical_for)
             level = heading[i]
+            # ADR-047: inside Experience / Education / Projects ..., a heading
+            # with no section alias that reads like an ENTRY header (job title,
+            # employer, degree, or followed by a date within 3 lines) is a child
+            # of that section, not a new section: bold / caps job titles split
+            # Experience into "other" sections on real resumes.
+            if (label == "other" and level == 1 and current_l1 is not None
+                    and current_l1.name in _ENTRY_SECTIONS and _entry_header_like(full, lines, i)):
+                level = 2
+            # a short no-alias "heading" inside a LIST section (a skill name or
+            # a category such as "Technical") is a sub-heading of that list
+            elif (label == "other" and level == 1 and current_l1 is not None
+                    and current_l1.name in _LIST_SECTIONS and len(full.split()) <= 4):
+                level = 2
             parent = None
             if level == 2 and current_l1 is not None:
                 parent = current_l1
@@ -1416,7 +1622,9 @@ _LOCATION_RE = re.compile(r"^(?:[A-Z][\w.'\-]*\s?){1,3},\s*(?:[A-Z]{2}|" + "|".j
     "Bangladesh", "Pakistan", "Nigeria", "Kenya", "South Africa", "UAE", "Morocco", "Tunisia", "Algeria", "Portugal",
     "Poland", "Sweden", "Norway", "Denmark", "Finland", "Austria", "State"]) + r")$")
 _PLACEHOLDERS_RE = re.compile(r"\bcity\s*,\s*state\b", re.IGNORECASE)
-_ENTRY_SPLIT_RE = re.compile(r"\s*(?:\||\u2022|\u00b7|\s[\u2013\u2014-]\s|\s+at\s+|\s+@\s+)\s*")
+# ADR-047: OCR often drops one space around a dash ("Acme Inc. -Austin, TX");
+# a dash with whitespace on EITHER side separates, "Coca-Cola" does not
+_ENTRY_SPLIT_RE = re.compile(r"\s*(?:\||\u2022|\u00b7|\s[\u2013\u2014-]|[\u2013\u2014-]\s|\s+at\s+|\s+@\s+)\s*")
 
 
 def _looks_like_header(text: str) -> bool:
@@ -1460,6 +1668,8 @@ def _assign_role_org(pieces: List[str]):
                     continue
             if part:
                 segs.append(part)
+    # ADR-047: a body sentence is neither a title nor an employer
+    segs = [x for x in segs if not (x[:1].islower() and len(x.split()) >= 3) and len(x.split()) <= 10]
     if not segs:
         return None, None
     role = org = None
@@ -1481,8 +1691,9 @@ def _assign_role_org(pieces: List[str]):
     return role, org
 
 
-_BULLETS = ('•', '-', '*', '●', '◦', '▪', '–')
-_BULLET_CHARS = '•-*●◦▪–'
+# ADR-047: + glyphs OCR returns for bullets on scans (Ø, ➢, ❖, ■, ►, »)
+_BULLETS = ('•', '-', '*', '●', '◦', '▪', '–', 'Ø', '➢', '❖', '■', '►', '»', '▸', '✓', '✔', '◆', '·')
+_BULLET_CHARS = '•-*●◦▪–Ø➢❖■►»▸✓✔◆·'
 
 
 def _section_body_lines(section: SchemaSection) -> List[str]:
@@ -1642,40 +1853,46 @@ def _build_content_tree(
     # Personal info
     # ------------------------------------------------------------------
     contact_section = next((s for s in sections if s.name == "contact"), None)
-    if contact_section:
-        body = _section_body_lines(contact_section)
-        for idx, cand in enumerate(body[:4]):
-            words = cand.replace(".", " ").split()
-            if (
-                2 <= len(words) <= 5
-                and all(w.isalpha() and (w.istitle() or w.isupper()) for w in words)
-                and _canonical_for(cand) is None
-                and not EMAIL_RE.search(cand)
-                and not URL_RE.search(cand)
-            ):
-                content.personal.name = cand
-                # Title: next short non-contact line
-                for nxt in body[idx + 1: idx + 4]:
-                    if (
-                        "@" not in nxt
-                        and not URL_RE.search(nxt)
-                        and not _is_date_only(nxt)
-                        and len(nxt.split()) >= 1
-                        and not nxt[0].isdigit()
-                    ):
-                        content.personal.title = nxt
-                        break
+    # ADR-047: the name is the LARGEST name-shaped text near the top - a whole
+    # line, or the leading words of a line that goes on with an address / title
+    # ("Jane Doe  123 Main St." on one OCR line). Middle initials, hyphens and
+    # apostrophes are allowed; job titles and section headings are not names.
+    body = _section_body_lines(contact_section) if contact_section else []
+    # the TOP of the first page by position (reading order may put a right-hand
+    # header column after the whole left column)
+    _p0 = min((ln.page for ln in lines), default=0)
+    top = sorted((ln for ln in lines if ln.page == _p0 and ln.bbox), key=lambda ln: (ln.bbox[1], ln.bbox[0]))[:12]
+    cands: List[Tuple[float, int, str]] = []
+    for order, ln in enumerate(top):
+        for cand in (ln.text.strip(), _name_prefix(ln.text)):
+            if cand and _name_like(cand):
+                cands.append((float(ln.size_max or 0.0), -order, cand))
                 break
-
-    if content.personal.name is None and lines:
-        first = lines[0].text.strip()
-        fw = first.split()
-        if (
-            2 <= len(fw) <= 5
-            and all(w.isalpha() and (w.istitle() or w.isupper()) for w in fw)
-            and _canonical_for(first) is None
-        ):
-            content.personal.name = first
+        # a name set on two stacked lines ("JANE" / "DOE") in the same large type
+        if order + 1 < len(top):
+            nx = top[order + 1]
+            if (len(ln.text.split()) == 1 and len(nx.text.split()) <= 2 and ln.size_max and nx.size_max
+                    and abs(ln.size_max - nx.size_max) <= 0.15 * ln.size_max):
+                joined = f"{ln.text.strip()} {nx.text.strip()}"
+                if _name_like(joined):
+                    cands.append((float(ln.size_max), -order + 0.5, joined))
+    if not cands:
+        for order, cand in enumerate(body[:4]):
+            for c in (cand, _name_prefix(cand)):
+                if c and _name_like(c):
+                    cands.append((0.0, -order, c))
+                    break
+    if cands:
+        best = max(cands)[2]
+        content.personal.name = best
+        # Title: next short non-contact line after the name in the contact block
+        if best in body:
+            idx = body.index(best)
+            for nxt in body[idx + 1: idx + 4]:
+                if ("@" not in nxt and not URL_RE.search(nxt) and not _is_date_only(nxt) and nxt.split()
+                        and not nxt[0].isdigit()):
+                    content.personal.title = nxt
+                    break
 
     # Phone: longest digit-run NOT inside email/date/URL span
     _contact_text = contact_section.text if contact_section else ""
@@ -1729,7 +1946,7 @@ def _build_content_tree(
         current_category = "Technical Skills"
 
         def _add_skill(category: str, item: str) -> None:
-            item = item.strip().strip("•●◦▪*-·").strip()
+            item = item.strip().strip("•●◦▪*-·Ø➢❖■►»\u2212").strip().rstrip(".").strip()
             if not item:
                 return
             cat = next((c for c in content.skills if c.category == category), None)
@@ -1740,7 +1957,7 @@ def _build_content_tree(
                 cat.items.append(item)
 
         for sline in (l for sec in skills_sections for l in _section_body_lines(sec)):
-            sline = sline.lstrip("•●◦▪*-· ").strip()
+            sline = _re.sub(r"^(?:[.\u2212Ø➢❖■►»]\s+)+", "", sline.lstrip("•●◦▪*-· ")).strip()
             if not sline:
                 continue
             m_cat = _re.match(r"^([A-Za-z][A-Za-z /&+.-]{0,30}):\s*(.*)$", sline)
@@ -1870,6 +2087,31 @@ def _build_content_tree(
         if header_buf and current_entry is not None:
             current_entry.work.extend(b.text.strip() for b in header_buf)
         _flush_exp()
+
+        # ADR-047: no dated entry at all (dates absent, or missed by OCR on a
+        # scan): fall back to header lines - a short non-bullet line naming a
+        # role (lexicon) or set as a heading / bold line - each with the
+        # following short line, so the jobs are still listed (without dates).
+        if not content.experience:
+            i = 0
+            n = len(exp_lines)
+            while i < n:
+                ln = exp_lines[i]
+                t = ln.text.strip()
+                header = (t and not t.startswith(_BULLETS) and _looks_like_header(t)
+                          and (_role_score(t) > 0 or _is_entry_header(ln, _body_sz)))
+                if not header:
+                    i += 1
+                    continue
+                pieces = [t]
+                nxt = exp_lines[i + 1].text.strip() if i + 1 < n else ""
+                if nxt and not nxt.startswith(_BULLETS) and _looks_like_header(nxt) and _role_score(nxt) == 0:
+                    pieces.append(nxt)
+                    i += 1
+                role, org = _assign_role_org(pieces)
+                if role or org:
+                    content.experience.append(ExperienceEntry(org=org, role=role))
+                i += 1
 
     # ------------------------------------------------------------------
     # Projects (line-driven, capture ALL)
@@ -2587,8 +2829,18 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         ))
         ledger_entry("field_extracted", {"name": name, "value": value, "word_id": wids[0] if wids else None})
 
+    seen_emails = set()
     for m in EMAIL_RE.finditer(clean_text):
-        add_field("email", m.group(0), m.group(0))
+        v = clean_email(m.group(0)).lower()
+        seen_emails.add(v)
+        add_field("email", v, m.group(0))
+    # ADR-047: OCR misreads inside addresses: a doubled "@@" or a comma before the
+    # domain ending ("jane@mail,com")
+    for m in OCR_EMAIL_RE.finditer(clean_text):
+        v = clean_email(re.sub(r"@+", "@", m.group(0)).replace(",", ".")).lower()
+        if v not in seen_emails and EMAIL_RE.fullmatch(v):
+            seen_emails.add(v)
+            add_field("email", v, m.group(0))
 
     for a, b in phone_spans(clean_text):
         add_field("phone", clean_text[a:b], clean_text[a:b])

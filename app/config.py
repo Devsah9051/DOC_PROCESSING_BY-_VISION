@@ -43,7 +43,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "confi
 
 @dataclass
 class Config:
-    pipeline_version: str = "1.5.0"
+    pipeline_version: str = "1.6.0"
     rules_version: str = "1.1.0"
     dpi: int = 150
     max_bytes: int = 10_000_000
@@ -120,7 +120,7 @@ class Config:
     structure_segmentation: str = "blocks"  # ADR-043: blocks | lines (legacy)
     column_gutter_detection: bool = False  # ADR-039 P3-21: per-page whitespace-gutter columns
     # ADR-041 A1/A6
-    allowed_extensions: List[str] = field(default_factory=lambda: [".pdf", ".docx", ".txt"])
+    allowed_extensions: List[str] = field(default_factory=lambda: [".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"])
     structure_margin_pt: float = 40.0
     structure_max_pt_per_char: float = 15.0
     job_ttl_seconds: int = 3600  # ADR-039 P3-17: in-memory job eviction
@@ -141,7 +141,7 @@ class Config:
                 data = yaml.safe_load(f) or {}
         weights = data.get("weights", dict(DEFAULT_WEIGHTS))
         return cls(
-            pipeline_version=str(data.get("pipeline_version", "1.5.0")),
+            pipeline_version=str(data.get("pipeline_version", "1.6.0")),
             rules_version=str(data.get("rules_version", "1.1.0")),
             dpi=int(data.get("dpi", 150)),
             max_bytes=int(data.get("max_bytes", 10_000_000)),
@@ -208,7 +208,7 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", True)),
             unified_scoring=bool(data.get("unified_scoring", False)),
             column_gutter_detection=bool(data.get("column_gutter_detection", False)),
             structure_segmentation=str(data.get("structure_segmentation", "blocks")),
-            allowed_extensions=[str(e).lower() for e in data.get("allowed_extensions", [".pdf", ".docx", ".txt"])],
+            allowed_extensions=[str(e).lower() for e in data.get("allowed_extensions", [".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"])],
             structure_margin_pt=float(data.get("structure_margin_pt", 40.0)),
             structure_max_pt_per_char=float(data.get("structure_max_pt_per_char", 15.0)),
             job_ttl_seconds=int(data.get("job_ttl_seconds", 3600)),

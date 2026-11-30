@@ -1,11 +1,33 @@
-import { AlertCircle, RefreshCw } from "lucide-react";
+import { AlertCircle, RefreshCw, ShieldCheck, ScanText, ListTree } from "lucide-react";
 import { UploadIcon } from "@/components/UploadIcon";
+
+const STEPS = [
+  { icon: ShieldCheck, title: "Screened", text: "Malware, active content, hidden text and prompt-injection checks" },
+  { icon: ScanText, title: "Read", text: "Text layer verified against the rendered page; scans and photos are OCR'd" },
+  { icon: ListTree, title: "Structured", text: "Sections, experience, education and skills, each traced to the page" },
+];
 
 export function EmptyState({ onFile }: { onFile: (file: File) => void }) {
   return (
-    <div className="flex flex-1 items-center justify-center px-4 py-8">
-      <div className="w-full max-w-lg">
+    <div className="flex flex-1 items-center justify-center px-4 py-10">
+      <div className="w-full max-w-2xl">
+        <div className="mb-6 text-center">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-brand-700">Document intelligence</p>
+          <h1 className="mt-1 text-xl font-semibold text-ink-900 sm:text-2xl">Verify and structure a resume</h1>
+          <p className="mx-auto mt-2 max-w-md text-sm text-ink-500">
+            Every result is sealed: what was extracted, what was hidden, and why the verdict was given.
+          </p>
+        </div>
         <UploadIcon onFile={onFile} />
+        <ul className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {STEPS.map((s) => (
+            <li key={s.title} className="rounded-2xl border border-ink-100 bg-white p-4 shadow-sm">
+              <s.icon className="h-5 w-5 text-brand-700" aria-hidden="true" />
+              <p className="mt-2 text-sm font-semibold text-ink-900">{s.title}</p>
+              <p className="mt-1 text-xs leading-5 text-ink-500">{s.text}</p>
+            </li>
+          ))}
+        </ul>
       </div>
     </div>
   );

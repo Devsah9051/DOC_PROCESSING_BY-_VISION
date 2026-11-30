@@ -7,7 +7,7 @@ import { ResultView } from "@/components/ResultView";
 import { postUpload, getJobResult, getHealth } from "@/lib/api";
 import { openSSE } from "@/lib/sse";
 import type { SubTaskEvent } from "@/types";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Plus } from "lucide-react";
 
 export default function App() {
   const phase = useJobStore((s) => s.phase);
@@ -122,6 +122,13 @@ export default function App() {
             <span className="rounded-full border border-ink-200 bg-ink-50 px-3 py-1.5 font-mono text-[10px] text-ink-600">
               Job {jobId?.slice(0, 8) ?? "—"}
             </span>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="inline-flex items-center gap-1.5 rounded-full bg-brand-700 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-brand-800 focus:outline-none focus-visible:ring-4 focus-visible:ring-brand-100"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> New upload
+            </button>
           </div>
         </header>
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">

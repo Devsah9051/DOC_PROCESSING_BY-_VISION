@@ -3,6 +3,8 @@
     "/audit/log",
     "/health",
     "/jobs/{job_id}/events",
+    "/jobs/{job_id}/pages",
+    "/jobs/{job_id}/pages/{page}.png",
     "/jobs/{job_id}/result",
     "/metrics",
     "/phase1",

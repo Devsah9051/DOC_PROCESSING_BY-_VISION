@@ -189,6 +189,25 @@ async def job_result(job_id: str):
     return JSONResponse(content=job.result)
 
 
+@app.get("/jobs/{job_id}/pages")
+async def job_pages(job_id: str):
+    """ADR-047: page sizes (pt) of the in-memory previews of a finished job."""
+    job = get_job_manager().get_job(job_id)
+    if not job or not job.previews:
+        raise HTTPException(status_code=404, detail="no preview")
+    return JSONResponse(content={"pages": [{k: v for k, v in p.items() if k != "png"} for p in job.previews]})
+
+
+@app.get("/jobs/{job_id}/pages/{page}.png")
+async def job_page_png(job_id: str, page: int):
+    job = get_job_manager().get_job(job_id)
+    if not job or not job.previews or not (0 <= page < len(job.previews)):
+        raise HTTPException(status_code=404, detail="no preview")
+    from fastapi.responses import Response
+    return Response(content=job.previews[page]["png"], media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=600"})
+
+
 @app.get("/audit/log")
 async def audit_log():
     """Return the append-only audit log chain (newest first) plus chain-verified status."""

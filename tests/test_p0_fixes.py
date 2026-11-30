@@ -100,9 +100,10 @@ def test_ocr_only_document_reaches_s4_s5(clean_pdf, monkeypatch):
     monkeypatch.setattr(pl, "verify_pages", _fake_verify([], ocr_only, status="REVIEW"))
     out = pl.run_phase1(clean_pdf, "scan.pdf", "u-p03")
     assert out.verdict.status != "FAILED", out.verdict.reasons
-    assert len(out.tokens) == 3
+    # ADR-047: one word record per OCR word (3 lines, 5 words)
+    assert len(out.tokens) == 5
     assert all(t.source == "ocr" for t in out.tokens)
-    assert len({t.word_id for t in out.tokens}) == 3  # ids unique
+    assert len({t.word_id for t in out.tokens}) == 5  # ids unique
     assert out.structure_record_root
     assert any(s.name == "experience" for s in out.sections)
 

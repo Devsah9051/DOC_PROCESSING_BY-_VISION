@@ -489,6 +489,15 @@ def classify_with_second_look(text_words, ocr_boxes, full_images, ocr_available_
     )
 
 
+def _ocr_typography(ocr_only, full_images) -> None:
+    """ADR-047: estimated size / bold for OCR-only lines (scans have no fonts)."""
+    try:
+        from stages.s2_verify.ocr_typography import annotate
+        annotate(ocr_only, full_images, _scale())
+    except Exception:
+        pass
+
+
 def _unrotate(doc) -> None:
     """ADR-046: text boxes are in UNROTATED page space but a /Rotate page renders
     rotated, so every crop / ghost diff judged the wrong pixels (a clean
@@ -566,6 +575,7 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     matched, ocr_only = classify_with_second_look(
         text_words, ocr_boxes, full_images, ocr_available_pages, ocr_regions, cfg, all_injection_texts,
     )
+    _ocr_typography(ocr_only, full_images)
     for w in matched:
         if w.classification == MISMATCH:
             flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))
@@ -751,6 +761,7 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
         classify_with_second_look,
         text_words, ocr_boxes, full_images, ocr_available_pages, ocr_regions, cfg, all_injection_texts,
     )
+    _ocr_typography(ocr_only, full_images)
     for w in matched:
         if w.classification == MISMATCH:
             flags.append((MISMATCH, f"page {w.page} text/OCR mismatch", "medium", w.page))

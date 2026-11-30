@@ -133,7 +133,12 @@ def _is_heading_shaped(ln) -> bool:
         return False
     if sum(c.isdigit() for c in t) > 2 or t[0] in "•-*●◦▪–":
         return False
-    return any(c.isalpha() for c in t)
+    # ADR-047: a heading starts with a capital and is not a comma list (OCR
+    # lines on scans otherwise turned "managed client accounts" into headings)
+    first = next((c for c in t if c.isalpha()), "")
+    if not first or not first.isupper() or t.count(",") > 1:
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- C2

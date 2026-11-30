@@ -1,16 +1,57 @@
 # EGCA Phase 1 — Progress Report and Issue Register
 
-**Date:** 2026-11-30 · **pipeline_version:** 1.5.0 (rules_version 1.1.0, taxonomy 2.0.0)
+**Date:** 2026-12-01 · **pipeline_version:** 1.6.0 (rules_version 1.1.0, taxonomy 2.0.0)
 **Plan:** "EGCA Phase 1 — Target Architecture & Implementation Plan" (Phases 0 → D, ADR-041 … 044) and
 `docs/architecture/EGCA_TARGET_ARCHITECTURE.md`. Fixes after `44421e7`: **ADR-045** (1.4.1, commit `6b0625d`) and
-**ADR-046** (1.5.0, this pass: hardening against suspicious resumes, OCR / structure / normalisation fixes) in
+**ADR-046** (1.5.0, commit `c2870c5`: hardening against suspicious resumes, OCR / structure / normalisation fixes) and
+**ADR-047** (1.6.0, this pass: real-life resumes — image intake, OCR text extraction, segmentation, result UI) in
 `ARCHITECTURE_DECISIONS.md`. Measured on Ubuntu, Python 3.11 venv from `uv.lock` (PaddleOCR 3.4.1 / Paddle 3.2.2,
 PP-OCRv5 mobile), 8 CPU cores. This file is the single place for current status; `HANDOVER.md` §3/§5 and
 `DEBUGGING_REPORT.md` are older snapshots.
 
 ---
 
-## 1. Summary
+## 0. This pass (ADR-047): 43 real-life resumes
+
+The owner supplied `43_Test_Resumes/` (local, git-ignored). All 43 are scans / photos inside PDFs with **no text
+layer**, so everything goes through OCR. Hand-made labels (`.r43_labels/`, git-ignored) were scored with
+`scripts/eval/real_eval.py` (aggregates only).
+
+| Metric (43 real resumes) | 1.5.0 | **1.6.0** |
+|---|---|---|
+| Name / email / phone | 45 / 70 / 82 % | **100 / 92 / 95 %** |
+| Section recall (precision) | 83 % (98 %) | **93 % (99 %)** |
+| Jobs found / complete | 65 / 45 % | **87 / 62 %** |
+| Job employer / title / dates | 46 / 61 / 65 % | **67 / 78 / 82 %** |
+| Education institution | 82 % | **91 %** |
+| Skills found | 75 % | **81 %** |
+| Documents OCR'd under CPU load | 7 / 43 in one run | 43 / 43 |
+
+**What changed:**
+- **Stage 1:** accepts PNG / JPEG / TIFF / BMP. Images are decoded under the pixel budget, rotated upright from EXIF
+  and re-encoded into a clean PDF.
+- **Text extraction:**
+  - OCR lines get estimated size and bold, and become per-word records.
+  - The OCR budget scales with the image size.
+  - Warm-up runs a real inference.
+  - Phone and email OCR glue is repaired.
+  - The name is taken by size and position.
+- **Segmentation:**
+  - Margin headings on the body's baseline are split off.
+  - Columns are local: a skills grid no longer splits the whole page.
+  - Heading text must read like a heading, and OCR misreads match aliases by fuzzy matching.
+  - Entry headers and list items stay inside their section.
+  - Jobs are found even without dates.
+- **UI:**
+  - A Profile tab (plain-language verdict, candidate card, experience timeline, education, skills).
+  - A Document tab showing the page with sections and entries drawn on it.
+  - Image uploads and a "New upload" button.
+
+Born-digital files did not regress (`docs/benchmarks/2026-12-01-adr047.md` §2). Not improved: OCR of a full scanned page costs ~13 s on this CPU.
+
+---
+
+## 1. Summary (ADR-046, previous pass)
 
 - **Security (ADR-046):** three independent reviews plus adversarial suites found about 50 issues. All the
   high-impact ones are fixed, each with a regression test. Headlines:
@@ -43,13 +84,14 @@ PP-OCRv5 mobile), 8 CPU cores. This file is the single place for current status;
 
 | Set | What | How to run |
 |---|---|---|
+| Real resumes (ADR-047) | `43_Test_Resumes/` (owner-supplied scans) + hand labels in `.r43_labels/` | `PYTHONPATH=. python scripts/eval/real_eval.py` (`--s2-cache DIR` re-scores structure changes without re-running OCR) |
 | CSV suite | `resume_data.csv` (public structured resumes) rendered in 4 layouts with ground truth, plus 16 attack techniques; fictional name / e-mail / phone | `PYTHONPATH=. python scripts/eval/csv_suite.py --n 120 --attacks 3` |
 | Attack PDFs | 30 one-technique PDFs with the expected minimum outcome | `PYTHONPATH=. python scripts/eval/attack_pdfs.py` (exit 1 on a miss) |
 | Public PDFs | `archive/data/data/*` (2,484 anonymised resumes) | `PYTHONPATH=. python scripts/validate/resume_test_run.py --limit 50` |
 | Labelled set | 20 synthetic CVs in `tests/fixtures/eval/` | `PYTHONPATH=. python scripts/eval/eval_labelled.py` |
 
-Output folders `.csv_suite/`, `.attack_pdfs/`, `tmp_resume_stage/` and the inputs `archive/` and `resume_data.csv` are
-git-ignored.
+Output folders `.csv_suite/`, `.attack_pdfs/`, `tmp_resume_stage/`, the labels `.r43_labels/` and the inputs
+`43_Test_Resumes/`, `archive/` and `resume_data.csv` are git-ignored.
 
 ---
 
@@ -158,17 +200,11 @@ Regenerate the taxonomy after editing it: `python scripts/build_taxonomy.py`.
 
 ## 8. Remaining work (priority order)
 
-1. **Re-run the real-CV corpus gate** with 1.5.0 when the corpus is available again (§4), then re-decide C7 (gutter
-   columns) and D2 (unified scoring) on it.
-2. **Real Word / Google Docs / LaTeX exports.** The public set is all wkhtmltopdf output, so the false-positive rate
-   on other producers is unmeasured beyond the 66-CV gate. ActualText / overlap thresholds are the ones to watch.
-3. **DOCX hidden text by style** (`w:vanish` inherited from a style) and DOCX textbox duplication (review findings,
-   not fixed).
-4. **API hardening** (outside the pipeline): no authentication / rate limit; client-supplied `upload_id` is the
-   version owner; `/audit/log` is public; unbounded background jobs.
-5. **Seal canonicalisation:** NFC is applied to the serialised JSON; `default=str`; NaN is allowed; no domain tag in
-   the seal payload. Changing these alters every hash, so they need a versioned migration.
-6. **Glyph-remapped fonts** (ToUnicode remap) are caught only when a W3 sample or another flag reads the line. A
-   targeted check (per-font OCR spot check) would make this deterministic.
-7. Dead / legacy config keys (`suspicious_score`, `scan_poll_*`, `cdr_*`); `ocr_circuit_*` keys ignored
-   (hard-coded in `circuit_breaker.py`).
+1. **Scanned-page OCR speed (~13 s/page on 8 CPU cores).** Options: a GPU, a smaller / quantised recognition
+   model, or recognising only the detected text boxes needed for structure first (contact band, headings) and the
+   rest asynchronously.
+2. **Job employer / title on scans (67 / 78 %).** Remaining errors are pairing slips between neighbouring entries in
+   specific templates and employer names merged with locations.
+3. **Re-run the real-CV corpus gate** (the 66 born-digital CVs) with 1.6.0 when the corpus is available.
+4. **DOCX hidden text by style**, DOCX textbox duplication; API authentication / rate limits; seal canonicalisation
+   (versioned migration); deterministic check for glyph-remapped fonts; dead config keys (see ADR-046 notes).

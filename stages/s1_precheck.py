@@ -59,6 +59,9 @@ def sniff(file_bytes: bytes) -> tuple[str, Optional[str]]:
     """(content type, text encoding) from magic bytes / BOM."""
     if file_bytes.startswith(b"%PDF-"):
         return "pdf", None
+    from stages.s1_image import sniff_image
+    if sniff_image(file_bytes):
+        return "image", None
     if file_bytes.startswith(b"PK\x03\x04"):
         return "zip", None
     if file_bytes.startswith(b"\xef\xbb\xbf"):
@@ -79,7 +82,9 @@ def decode_text(file_bytes: bytes, encoding: str) -> str:
     return file_bytes.decode(codec)
 
 
-EXT_TYPE = {".pdf": "pdf", ".docx": "docx", ".txt": "text"}
+EXT_TYPE = {".pdf": "pdf", ".docx": "docx", ".txt": "text",
+            # ADR-047: scanned / photographed resumes, converted to PDF in Stage 1
+            ".png": "image", ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image", ".bmp": "image"}
 
 
 def precheck(file_bytes: bytes, filename: str, cfg) -> PrecheckResult:

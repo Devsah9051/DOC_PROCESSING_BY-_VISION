@@ -63,3 +63,21 @@ export function sseUrl(jobId: string): string {
 }
 
 export type { SubTaskEvent };
+
+export interface PagePreview {
+  page: number;
+  width_pt: number;
+  height_pt: number;
+}
+
+/** ADR-047: in-memory page previews of a finished job (404 when unavailable). */
+export async function getJobPages(jobId: string): Promise<PagePreview[]> {
+  const res = await fetch(join(VITE_API_BASE, `/jobs/${jobId}/pages`));
+  await okOrThrow(res, "Preview fetch failed");
+  const body = await res.json();
+  return body.pages ?? [];
+}
+
+export function pageImageUrl(jobId: string, page: number): string {
+  return join(VITE_API_BASE, `/jobs/${jobId}/pages/${page}.png`);
+}

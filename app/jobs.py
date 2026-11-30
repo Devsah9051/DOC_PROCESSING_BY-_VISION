@@ -53,6 +53,7 @@ class Job:
     created_at: float = field(default_factory=time.time)
     finished_at: Optional[float] = None
     upload_id: Optional[str] = None
+    previews: Optional[list] = None   # ADR-047: in-memory page PNGs for the UI (evicted with the job)
 
 
 # Stage -> sub-task keys (drive the stepper exactly per spec)
@@ -301,6 +302,11 @@ class JobManager:
                 progress=progress,
             )
             result = output.model_dump()
+            try:
+                from app.previews import render_previews
+                job.previews = await asyncio.to_thread(render_previews, file_bytes, result)
+            except Exception:
+                job.previews = None
             job.result = result
             job.status = "complete"
             timings = result.get("timings_ms") or {}

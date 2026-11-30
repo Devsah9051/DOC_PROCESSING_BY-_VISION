@@ -8,7 +8,7 @@ interface UploadIconProps {
   accept?: string;
 }
 
-export function UploadIcon({ onFile, maxBytes = 10_000_000, accept = ".pdf,.docx,.txt" }: UploadIconProps) {
+export function UploadIcon({ onFile, maxBytes = 10_000_000, accept = ".pdf,.docx,.txt,.png,.jpg,.jpeg,.tif,.tiff,.bmp" }: UploadIconProps) {
   const [drag, setDrag] = useState(false);
 
   const handleFile = (file: File) => {
@@ -55,7 +55,7 @@ export function UploadIcon({ onFile, maxBytes = 10_000_000, accept = ".pdf,.docx
       onClick={onClick}
       role="button"
       tabIndex={0}
-      aria-label="Choose a PDF, DOCX, or TXT file"
+      aria-label="Choose a resume: PDF, Word, text or image file"
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
     >
       {drag ? (
@@ -68,8 +68,10 @@ export function UploadIcon({ onFile, maxBytes = 10_000_000, accept = ".pdf,.docx
           <Upload className="h-7 w-7 text-brand-700" />
         </div>
       )}
-      {!drag && <p className="text-sm font-semibold text-ink-900">Drop a document to begin</p>}
-      <p className="mt-1 text-xs text-ink-500">PDF, DOCX, or TXT <span aria-hidden="true">·</span> up to {formatBytes(maxBytes)}</p>
+      {!drag && <p className="text-sm font-semibold text-ink-900">Drop a resume to begin</p>}
+      <p className="mt-1 text-xs text-ink-500">
+        PDF, DOCX, TXT or a scan / photo (PNG, JPG, TIFF) <span aria-hidden="true">·</span> up to {formatBytes(maxBytes)}
+      </p>
       <span className="mt-4 rounded-lg bg-ink-50 px-3 py-1.5 text-xs font-medium text-ink-600">
         or choose a file
       </span>

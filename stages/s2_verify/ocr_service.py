@@ -50,11 +50,23 @@ class OCRService:
     _rec_model = None
 
     def warm_up(self) -> None:
-        """Pre-load PaddleOCR models at startup (full pipeline + W2/W3 models)."""
-        self._get_model()
+        """Pre-load PaddleOCR models at startup (full pipeline + W2/W3 models)
+        and run one tiny inference each: the first real call otherwise paid
+        oneDNN kernel set-up inside its timeout (ADR-047: the first scanned
+        resume of a run timed out, opened the circuit and the next ones got no
+        OCR at all)."""
+        model = self._get_model()
+        dummy = np.full((64, 256, 3), 255, np.uint8)
+        try:
+            invoke_ocr(model, dummy)
+        except Exception:
+            pass
         if tiers_supported():
-            self._get_det()
-            self._get_rec()
+            try:
+                self._get_det().predict(dummy)
+                list(self._get_rec().predict([dummy[:32, :128]]))
+            except Exception:
+                pass
 
     def _get_det(self):
         if OCRService._det_model is None:
@@ -80,13 +92,14 @@ class OCRService:
             raise OcrUnavailable("OCR circuit open")
         OCRService._total_calls += 1
         future = self._get_executor().submit(fn, *args)
+        timeout = ocr_timeout_for(args[0] if args else None)
         try:
-            res = future.result(timeout=config.ocr_timeout)
+            res = future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()
             OCRService._total_timeouts += 1
             self._record_failure()
-            raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
+            raise OcrUnavailable(f"OCR timeout after {timeout:.0f}s")
         except OcrUnavailable:
             raise
         except Exception as e:
@@ -177,13 +190,14 @@ class OCRService:
             raise OcrUnavailable(f"OCR model load failed: {e}")
 
         future = self._get_executor().submit(invoke_ocr, model, image_rgb)
+        timeout = ocr_timeout_for(image_rgb)
         try:
-            res = future.result(timeout=config.ocr_timeout)
+            res = future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()  # no-op if already running; its result is dropped
             OCRService._total_timeouts += 1
             self._record_failure()
-            raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
+            raise OcrUnavailable(f"OCR timeout after {timeout:.0f}s")
         except OcrUnavailable:
             raise
         except Exception as e:
@@ -219,13 +233,14 @@ class OCRService:
             self._record_failure()
             raise OcrUnavailable(f"OCR model load failed: {e}")
         future = self._get_executor().submit(invoke_ocr, model, image_rgb)
+        timeout = ocr_timeout_for(image_rgb)
         try:
-            res = future.result(timeout=config.ocr_timeout)
+            res = future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
             future.cancel()
             OCRService._total_timeouts += 1
             self._record_failure()
-            raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
+            raise OcrUnavailable(f"OCR timeout after {timeout:.0f}s")
         except Exception as e:
             self._record_failure()
             raise OcrUnavailable(f"OCR inference failed: {e}")
@@ -243,6 +258,24 @@ class OCRService:
             "total_timeouts": OCRService._total_timeouts,
             "environment": ocr_environment(),
         }
+
+
+def ocr_timeout_for(image) -> float:
+    """ADR-047: the OCR budget grows with the work. Full-page recognition cost
+    is ~linear in image area; a fixed 30 s made large or dense scans time out on
+    a busy CPU (and each timeout counts towards opening the circuit).
+    config.ocr_timeout is the budget for a ~1.5 Mpx page, capped at 6x."""
+    base = float(config.ocr_timeout)
+    try:
+        if isinstance(image, np.ndarray):
+            mpx = image.shape[0] * image.shape[1] / 1e6
+            return base * min(6.0, max(1.0, mpx / 1.5))
+        if isinstance(image, (list, tuple)) and image and isinstance(image[0], np.ndarray):
+            px = sum(c.shape[0] * c.shape[1] for c in image) / 1e6
+            return base * min(6.0, max(1.0, px / 0.5))
+    except Exception:
+        pass
+    return base
 
 
 def _cpu_args() -> dict:

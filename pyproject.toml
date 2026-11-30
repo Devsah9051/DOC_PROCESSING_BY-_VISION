@@ -27,6 +27,7 @@ dependencies = [
     "opentelemetry-api>=1.25.0",
     "opentelemetry-sdk>=1.25.0",
     "pikepdf>=10.18.3",
+    "pillow>=10.0",
     "yara-python>=4.5.4",
     "defusedxml>=0.7.1",
 ]

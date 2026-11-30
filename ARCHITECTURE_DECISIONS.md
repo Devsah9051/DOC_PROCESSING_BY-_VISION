@@ -1114,3 +1114,87 @@ the reviewers' 31 hand-built attack PDFs, and the 2,484 public PDFs in `archive/
   Stage 2 1.33 s/page; the raw-layer checks fire on 0 of 2,484.
 - Labelled set: 1.0 on every field. Tests: 539 collected, 529 passed, 10 skipped.
 - Not re-measured: the local 66-CV corpus (no longer on the machine).
+
+---
+
+## Decision ADR-047: Real-life resumes — image intake, OCR text extraction, segmentation, result UI — pipeline_version 1.6.0
+
+**Status:** Implemented (2026-12-01)
+**Test set:** `43_Test_Resumes/` — 43 real-life resumes supplied by the owner (local, git-ignored, never committed).
+All 43 are one-page PDFs wrapping a single scanned / photographed image with **no text layer** (page sizes
+216×308 pt … 1786×2526 pt; 7 near-identical copies of one sample template). Ground truth was hand-labelled per
+document (name, email, phone, section headings, jobs, education, skills) into `.r43_labels/` (git-ignored) and scored
+with `scripts/eval/real_eval.py` (aggregates only; per-document output carries no extracted text).
+
+### Findings on the 1.5.0 baseline
+Name 45 %, email 70 %, phone 82 %, section recall 83 %, jobs found 65 % / complete 45 %, institutions 82 %; Stage 2
+12.7 s/page. Under CPU load the 30 s OCR budget expired, the circuit breaker opened and the following scans got no
+OCR at all (36 / 43 in one run).
+
+### Stage 1 — intake
+- **Images accepted** (`.png .jpg .jpeg .tif .tiff .bmp`, magic-byte checked): `stages/s1_image.py` decodes with
+  Pillow under the `max_pixels` budget (its decompression-bomb guard set to the same bound), applies EXIF orientation
+  (phone photos), limits frames to `max_pages`, rejects images under 300 px, and RE-ENCODES the pixels into a new
+  PDF (metadata, ICC, appended data never survive). Page size from the image DPI when plausible (100–600), else the
+  width is fitted to A4. The upload's sha256 stays the original image's.
+
+### Stage 2 — OCR text extraction
+- **Typography for OCR text** (`ocr_typography.py`): each OCR line gets an estimated size (line height × 0.72) and
+  bold (ink coverage ≥ 1.3 × the page median, or a saturated colour on a mostly black page). Scans used to reach
+  Stage 4 with size / bold = None.
+- **One record per word** (`_ocr_box_to_words`): an OCR line was ONE word record; words now carry their x-range
+  (character offset), the line's typography and an `ocr_line` id (skills get word ids; Stage 4 can see box breaks).
+- **Size snapping / bold threshold**: line heights within ±20 % of the page median are the body size (a 0.5 pt
+  estimate difference made skill grids a "larger" heading style); bold needs ink ≥ 1.5 × the page median. Raw
+  measurements stay on each OCR line, so the decision is re-tunable without re-running OCR.
+- **OCR budget scales with the image** (`ocr_timeout_for`: `ocr_timeout` per ~1.5 Mpx, ≤ 6×), and `warm_up()`
+  runs one tiny inference per model so the first document does not pay oneDNN set-up inside its budget.
+
+### Stage 4 — section segmentation
+- **Margin headings**: a heading in a left margin on the body's baseline ("SKILLS   Python, SQL …") is split off its
+  line (wide gap, or a smaller gap at an OCR box break, when the left part is a heading by alias or a short
+  ALL-CAPS label). A left "column" made of such labels is a margin, not a column (it used to be read first, putting
+  every heading before every body line).
+- **Heading text must read like a heading**: no-alias headings start with a capital, are ≥ 75 % capitalised words and
+  not comma lists (OCR typography estimates had promoted body fragments). The heading alias signal now uses the same
+  strict rule as section naming; **fuzzy alias matching** (ratio ≥ 88, ≤ 4 words) handles OCR misreads
+  ("EXPERlENCE", "Educat1on"). +12 aliases (Strengths, Capabilities, Portfolio, Honor Societies, Qualifications
+  Profile …).
+- **Local columns**: a column gutter that exists only over part of a page (a two-column skills grid inside a
+  one-column resume) splits columns only within its own vertical band, and that band is placed in reading order at
+  its own position. Before, the whole page became two columns and the right-hand grid items were read after the
+  last section. A margin split also needs the body after the gap to start where ≥ 4 other lines start.
+- **List sections**: inside Skills / Languages / Interests / Certifications a short no-alias "heading" (a skill name,
+  a category such as "Technical") is a sub-heading, not a new section.
+- **Entry headers stay in their section**: inside Experience / Education / Projects …, a no-alias heading that reads
+  like an entry (role / employer / degree words, or a date within 3 lines) becomes a level-2 child instead of a new
+  "other" section.
+
+### Stage 4 — content extraction
+- **Name** (candidates taken by POSITION on page 1, not reading order; a name set on two stacked lines is joined):
+  the largest name-shaped text near the top — a whole line or the leading words of a line that goes on
+  with an address / title; middle initials, hyphens, apostrophes allowed; job titles and headings never names.
+- **Email / phone**: phone numbers never span a line break (a ZIP code was glued on) and may open with "(";
+  addresses lose OCR glue in front ("(555)123-4567-jane@…"), "@@" and "jane@mail,com" are repaired; emails are
+  lower-cased.
+- **Jobs**: when a section has no dated entry (dates absent or missed by OCR), entries are built from header lines
+  (role lexicon / heading or bold lines + the next short line); OCR bullet glyphs (Ø ➢ ❖ ■ ► »…) are bullets;
+  "Company -City, ST" splits with one-sided dash spacing; body sentences are never a title or employer.
+  A heading inside an entry section that carries a separator or a comma ("Wells Fargo - Dallas, TX") is an entry
+  header. OCR bullet glyphs (− . Ø …) are stripped from skill items.
+
+### Result UI (frontend)
+- **Profile** tab (default): verdict in plain language with the reasons that drove it (`lib/explain.ts`), a scan /
+  OCR notice, candidate card, experience timeline, education, skills (taxonomy-matched vs kept as written),
+  sections found.
+- **Document** tab: page previews (`GET /jobs/{id}/pages`, `/jobs/{id}/pages/{n}.png`, rendered at completion, kept
+  in memory with the job, never persisted, none for refused uploads) with sections and entries drawn on the page.
+- Landing page explains the three checks; uploads accept images; "New upload" from the result screen.
+
+### Measurements (details: `docs/benchmarks/2026-12-01-adr047.md`)
+- 43 real resumes (all scans): name 45 → 100 %, email 70 → 92 %, phone 82 → 95 %, section recall 83 → 93 %
+  (precision 99 %), jobs found 65 → 87 %, complete 45 → 62 %, institutions 82 → 91 %, skills 75 → 81 %; 43 / 43 OCR'd
+  (36 / 43 got no OCR in a 1.5.0 run under CPU load).
+- No regression on born-digital files: CSV suite 120 / 120 CLEAN, 16 / 16 attacks, jobs found 96 → 98 %; 30 / 30
+  attack PDFs; labelled set 1.0; 50 / 50 public PDFs CLEAN. Tests: 554 collected, 544 passed, 10 skipped.
+- Not improved: Stage 2 on full-page scans stays ~13 s/page (recognition cost is linear in line width on CPU).

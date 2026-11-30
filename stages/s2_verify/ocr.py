@@ -28,6 +28,10 @@ class OcrBox:
     bbox: List[float]  # page coords [x0,y0,x1,y1]
     text: str
     confidence: float
+    # ADR-047 typography estimated from the page image (OCR has no font data):
+    # size in pt from the line height, bold from ink density / colour
+    size: Optional[float] = None
+    bold: Optional[bool] = None
 
 
 _ocr_singleton = None

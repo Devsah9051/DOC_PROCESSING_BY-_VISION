@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from dataclasses import dataclass, field
 from typing import List, Optional
@@ -82,27 +83,47 @@ class DownstreamWord:
     bold: Optional[bool] = None
     color: Optional[int] = None
     font: Optional[str] = None
+    ocr_line: Optional[str] = None   # ADR-047: words of one OCR text-line box share it
 
 
 def _ocr_box_to_word(ob, used_ids: set) -> DownstreamWord:
     """P0-3: convert an OcrBox (page, bbox, text, confidence) into a word record."""
-    base = f"ocr-{ob.page}-{round(ob.bbox[0])}-{round(ob.bbox[1])}"
-    wid = base
-    n = 1
-    while wid in used_ids:
-        wid = f"{base}-{n}"
-        n += 1
-    used_ids.add(wid)
-    return DownstreamWord(
-        word_id=wid,
-        page=ob.page,
-        bbox=[float(c) for c in ob.bbox],
-        text=ob.text,
-        source="ocr",
-        visible=True,
-        flags=[],
-        classification="OCR_ONLY",
-    )
+    return _ocr_box_to_words(ob, used_ids)[0]
+
+
+def _ocr_box_to_words(ob, used_ids: set) -> list:
+    """ADR-047: one record PER WORD of an OCR line (x-range by character offset,
+    the line's y-range), carrying the line's estimated size / bold. A whole OCR
+    line used to be ONE record with no typography, so Stage 4 could not tell a
+    heading from body text on a scanned resume and skills had no word ids."""
+    text = str(ob.text or "")
+    toks = [(m.group(0), m.start(), m.end()) for m in re.finditer(r"\S+", text)] or [(text, 0, len(text))]
+    x0, y0, x1, y1 = [float(c) for c in ob.bbox]
+    per = (x1 - x0) / max(1, len(text))
+    line_id = f"ocrl-{ob.page}-{round(x0)}-{round(y0)}"
+    out = []
+    for tok, a, b in toks:
+        base = f"ocr-{ob.page}-{round(x0 + a * per)}-{round(y0)}"
+        wid = base
+        n = 1
+        while wid in used_ids:
+            wid = f"{base}-{n}"
+            n += 1
+        used_ids.add(wid)
+        out.append(DownstreamWord(
+            word_id=wid,
+            page=ob.page,
+            bbox=[round(x0 + a * per, 2), y0, round(x0 + b * per, 2), y1],
+            text=tok,
+            source="ocr",
+            visible=True,
+            flags=[],
+            classification="OCR_ONLY",
+            size=getattr(ob, "size", None),
+            bold=getattr(ob, "bold", None),
+            ocr_line=line_id,
+        ))
+    return out
 
 
 from stages.s2_verify.verdict_engine import is_unreadable  # noqa: E402
@@ -121,7 +142,7 @@ def _clean_words(matched, ocr_only) -> list:
         if hasattr(ob, "word_id"):
             out.append(ob)  # already a word record
         else:
-            out.append(_ocr_box_to_word(ob, used_ids))
+            out.extend(_ocr_box_to_words(ob, used_ids))
     return out
 
 
