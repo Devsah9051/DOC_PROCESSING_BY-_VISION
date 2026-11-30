@@ -7,7 +7,7 @@ import numpy as np
 
 from app.config import config
 from app.circuit_breaker import CircuitBreaker, get_ocr_breaker
-from stages.s2_verify.ocr import OcrBox, _scale, OcrUnavailable, parse_ocr_output, new_paddle_ocr, invoke_ocr, ocr_environment
+from stages.s2_verify.ocr import OcrBox, _scale, OcrUnavailable, parse_ocr_output, new_paddle_ocr, invoke_ocr, ocr_environment, tiers_supported
 
 
 class OCRService:
@@ -45,9 +45,89 @@ class OCRService:
                     cls._instance = super().__new__(cls)
         return cls._instance
 
+    # ---- ADR-042 Phase B: W2 text detection + W3 targeted recognition ----
+    _det_model = None
+    _rec_model = None
+
     def warm_up(self) -> None:
-        """Pre-load PaddleOCR model at startup."""
+        """Pre-load PaddleOCR models at startup (full pipeline + W2/W3 models)."""
         self._get_model()
+        if tiers_supported():
+            self._get_det()
+            self._get_rec()
+
+    def _get_det(self):
+        if OCRService._det_model is None:
+            with OCRService._model_lock:
+                if OCRService._det_model is None:
+                    from paddleocr import TextDetection
+                    OCRService._det_model = TextDetection(model_name=config.ocr_det_model)
+        return OCRService._det_model
+
+    def _get_rec(self):
+        if OCRService._rec_model is None:
+            with OCRService._model_lock:
+                if OCRService._rec_model is None:
+                    from paddleocr import TextRecognition
+                    OCRService._rec_model = TextRecognition(model_name=config.ocr_rec_model)
+        return OCRService._rec_model
+
+    def _run(self, fn, *args):
+        """Run one inference on the service's single worker with the OCR
+        timeout + circuit breaker (same policy as batch_ocr_page)."""
+        import concurrent.futures
+        if not self._check_circuit():
+            raise OcrUnavailable("OCR circuit open")
+        OCRService._total_calls += 1
+        future = self._get_executor().submit(fn, *args)
+        try:
+            res = future.result(timeout=config.ocr_timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            OCRService._total_timeouts += 1
+            self._record_failure()
+            raise OcrUnavailable(f"OCR timeout after {config.ocr_timeout}s")
+        except OcrUnavailable:
+            raise
+        except Exception as e:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR inference failed: {e}")
+        self._record_success()
+        return res
+
+    def detect_text(self, image_rgb: np.ndarray) -> List[list]:
+        """W2: text-detection boxes for a page image, in page points [x0,y0,x1,y1]."""
+        try:
+            det = self._get_det()
+        except Exception as e:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR detection model load failed: {e}")
+        res = self._run(lambda img: list(det.predict(img)), image_rgb)
+        scale = _scale()
+        boxes = []
+        for r in res or []:
+            polys = r.get("dt_polys") if hasattr(r, "get") else None
+            for poly in (polys if polys is not None else []):
+                pts = np.asarray(poly).reshape(-1, 2)
+                boxes.append([round(float(pts[:, 0].min()) / scale, 2), round(float(pts[:, 1].min()) / scale, 2),
+                              round(float(pts[:, 0].max()) / scale, 2), round(float(pts[:, 1].max()) / scale, 2)])
+        return boxes
+
+    def recognize_crops(self, crops: List[np.ndarray]) -> List[Tuple[str, float]]:
+        """W3: batched recognition of line crops -> [(text, score)] in input order."""
+        if not crops:
+            return []
+        try:
+            rec = self._get_rec()
+        except Exception as e:
+            self._record_failure()
+            raise OcrUnavailable(f"OCR recognition model load failed: {e}")
+        res = self._run(lambda cs: list(rec.predict(cs, batch_size=8)), crops)
+        out = []
+        for r in res or []:
+            get = r.get if hasattr(r, "get") else (lambda k, d=None: d)
+            out.append((str(get("rec_text", "") or ""), float(get("rec_score", 0.0) or 0.0)))
+        return out
 
     def _get_model(self):
         """Thread-safe lazy model load."""

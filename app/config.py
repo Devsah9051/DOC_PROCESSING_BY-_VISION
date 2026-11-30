@@ -31,7 +31,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "confi
 
 @dataclass
 class Config:
-    pipeline_version: str = "1.2.0"
+    pipeline_version: str = "1.4.0"
     rules_version: str = "1.0.0"
     dpi: int = 150
     max_bytes: int = 10_000_000
@@ -99,9 +99,18 @@ class Config:
     circuit_open_seconds: int = 60
     # OCR service (ADR-027)
     ocr_timeout: float = 30
-    ocr_audit_min_one_page: bool = True  # ADR-039 P1-7 (default = previous behaviour)
+    ocr_audit_min_one_page: bool = False  # ADR-042 B4: one-release fallback (W2+W3 replace it)
+    ocr_tiered_witness: bool = True  # ADR-042: W2 detection + W3 targeted recognition
+    ocr_sample_lines_per_page: int = 8  # ADR-042 W3 keyed sample (d)
+    ocr_det_model: str = "PP-OCRv5_mobile_det"
+    ocr_rec_model: str = "en_PP-OCRv5_mobile_rec"
     unified_scoring: bool = False  # ADR-039 P2-13: Stage 3 uses the Stage 2 RULES weights
+    structure_segmentation: str = "blocks"  # ADR-043: blocks | lines (legacy)
     column_gutter_detection: bool = False  # ADR-039 P3-21: per-page whitespace-gutter columns
+    # ADR-041 A1/A6
+    allowed_extensions: List[str] = field(default_factory=lambda: [".pdf", ".docx", ".txt"])
+    structure_margin_pt: float = 40.0
+    structure_max_pt_per_char: float = 15.0
     job_ttl_seconds: int = 3600  # ADR-039 P3-17: in-memory job eviction
     ocr_circuit_failure_threshold: int = 3
     ocr_circuit_open_seconds: int = 30
@@ -120,7 +129,7 @@ class Config:
                 data = yaml.safe_load(f) or {}
         weights = data.get("weights", dict(DEFAULT_WEIGHTS))
         return cls(
-            pipeline_version=str(data.get("pipeline_version", "1.2.0")),
+            pipeline_version=str(data.get("pipeline_version", "1.4.0")),
             rules_version=str(data.get("rules_version", "1.0.0")),
             dpi=int(data.get("dpi", 150)),
             max_bytes=int(data.get("max_bytes", 10_000_000)),
@@ -179,9 +188,17 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", True)),
             circuit_failure_threshold=int(data.get("circuit_failure_threshold", 3)),
             circuit_open_seconds=int(data.get("circuit_open_seconds", 60)),
             ocr_timeout=float(data.get("ocr_timeout", 30)),
-            ocr_audit_min_one_page=bool(data.get("ocr_audit_min_one_page", True)),
+            ocr_audit_min_one_page=bool(data.get("ocr_audit_min_one_page", False)),
+            ocr_tiered_witness=bool(data.get("ocr_tiered_witness", True)),
+            ocr_sample_lines_per_page=int(data.get("ocr_sample_lines_per_page", 8)),
+            ocr_det_model=str(data.get("ocr_det_model", "PP-OCRv5_mobile_det")),
+            ocr_rec_model=str(data.get("ocr_rec_model", "en_PP-OCRv5_mobile_rec")),
             unified_scoring=bool(data.get("unified_scoring", False)),
             column_gutter_detection=bool(data.get("column_gutter_detection", False)),
+            structure_segmentation=str(data.get("structure_segmentation", "blocks")),
+            allowed_extensions=[str(e).lower() for e in data.get("allowed_extensions", [".pdf", ".docx", ".txt"])],
+            structure_margin_pt=float(data.get("structure_margin_pt", 40.0)),
+            structure_max_pt_per_char=float(data.get("structure_max_pt_per_char", 15.0)),
             job_ttl_seconds=int(data.get("job_ttl_seconds", 3600)),
             ocr_circuit_failure_threshold=int(data.get("ocr_circuit_failure_threshold", 3)),
             ocr_circuit_open_seconds=int(data.get("ocr_circuit_open_seconds", 30)),

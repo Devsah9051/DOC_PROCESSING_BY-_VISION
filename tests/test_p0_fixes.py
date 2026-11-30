@@ -278,7 +278,7 @@ def test_verifier_l1_l2_l3_pass_on_real_pdf(clean_pdf, monkeypatch):
 def test_verifier_l1_l2_pass_on_txt(monkeypatch):
     import app.pipeline as pl
     seen = _capture_verifier(monkeypatch)
-    pl.run_phase1(b"Jane Doe\n\nSkills\nPython, SQL\n", "r.txt", "u-p07b")
+    pl.run_phase1(b"Jane Doe\n\nSkills\nPython, SQL, Docker, Linux\n", "r.txt", "u-p07b")
     assert set(seen["levels"]) == {"L1", "L2"}
     assert seen["all_passed"], seen["levels"]
 

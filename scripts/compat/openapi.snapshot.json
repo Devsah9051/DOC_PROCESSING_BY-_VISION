@@ -1,0 +1,17 @@
+{
+  "paths": [
+    "/audit/log",
+    "/health",
+    "/jobs/{job_id}/events",
+    "/jobs/{job_id}/result",
+    "/metrics",
+    "/phase1",
+    "/upload"
+  ],
+  "schemas": [
+    "Body_phase1_phase1_post",
+    "Body_upload_upload_post",
+    "HTTPValidationError",
+    "ValidationError"
+  ]
+}

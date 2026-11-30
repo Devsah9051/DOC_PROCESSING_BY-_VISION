@@ -123,6 +123,14 @@ def init_db(database_url: str | None = None):
         with conn.cursor() as cur:
             cur.execute(SCHEMA)
         conn.commit()
+        mig_dir = os.path.join(os.path.dirname(__file__), "migrations")
+        if os.path.isdir(mig_dir):
+            for f in sorted(os.listdir(mig_dir)):
+                if f.endswith(".sql"):
+                    with open(os.path.join(mig_dir, f), "r", encoding="utf-8") as mf:
+                        with conn.cursor() as cur:
+                            cur.execute(mf.read())
+                    conn.commit()
     print("Database initialized: resume_cache, governance_audit_log, version_registry, outbox, scan_results, job_results, append_only_log")
 
 

@@ -1,0 +1,24 @@
+# Ruff configuration for the EGCA validation gate (lint stage).
+# Standalone file so uv.lock / pyproject dependencies stay untouched.
+line-length = 100
+target-version = "py311"
+extend-exclude = [
+    ".venv",
+    "frontend",
+    "testinggggggg",
+    "test_resumes_multi",
+    "upload-module",
+    "scripts/validate",
+    "scripts/compat",
+]
+
+[lint]
+select = ["E", "F", "I"]
+ignore = [
+    "E501",   # line length handled by formatter; not a gate blocker
+    "E402",   # module-level imports not at top (bootstrap scripts)
+    "E741",   # ambiguous variable name (l/I/O) - common in math code
+]
+
+[lint.isort]
+known-first-party = ["app", "stages", "scripts"]

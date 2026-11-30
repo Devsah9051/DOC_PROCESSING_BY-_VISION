@@ -70,6 +70,10 @@ def _version_tuple(v) -> tuple:
     return tuple((parts + [0, 0, 0])[:3])
 
 
+def seals_since(versions: dict, since: tuple) -> bool:
+    return _version_tuple((versions or {}).get("pipeline_version")) >= tuple(since)
+
+
 def seals_key_id(versions: dict) -> bool:
     return _version_tuple((versions or {}).get("pipeline_version")) >= KEY_ID_SINCE
 

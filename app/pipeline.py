@@ -16,7 +16,7 @@ from app.schemas import (
     Phase1Output, Verdict, FileState, Finding, Status,
     IntakeOutcome, BlockRecord, SanitizedArtifact, ScanFinding,
 )
-from app.seal import seal_fields, seals_key_id, signer_key_id
+from app.seal import seal_fields, seals_key_id, seals_since, signer_key_id
 from stages.s1_intake import intake, Stage1Error
 from stages.s2_verify import verify_pages, verify_pages_async
 from stages.s3_govern import govern_pre, govern_post
@@ -202,6 +202,55 @@ def _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched
     except Exception as exc:
         _log_db_error("verifier", exc)
         return None
+
+
+def _non_pdf_verdict(file_type: str, clean_text: str, hidden_runs: list) -> Verdict:
+    """ADR-041 A2: DOCX/TXT get the same injection scan + compute_verdict as
+    PDF; hidden DOCX runs are findings and are injection-scanned too. Non-PDF
+    parity still keeps them at REVIEW at least (no visual witness)."""
+    from stages.s2_verify.rules_engine import scan_document_texts
+    from stages.s2_verify.verdict_engine import compute_verdict
+    flags = []
+    for h in hidden_runs:
+        flags.append((h["rule_id"], f"{h['part']}: excluded {h['rule_id'].lower()} run", h["severity"], 0))
+    texts = [clean_text] + [h["text"] for h in hidden_runs]
+    strong, weak = scan_document_texts(texts)
+    v = compute_verdict(flags, strong, weak, config.weights)
+    if v.status == "QUARANTINE" or file_type not in ("docx", "text"):
+        return v
+    return Verdict(
+        status="REVIEW", score=v.score,
+        rules=list(v.rules) + ["NON_PDF_PARITY"],
+        reasons=list(v.reasons) + ["non_pdf_synthetic_provenance_review"],
+        findings=list(v.findings),
+    )
+
+
+def _with_no_extractable_text(verdict: Verdict) -> Verdict:
+    """ADR-041 A4: NO_EXTRACTABLE_TEXT (Medium) -> REVIEW; never CLEAN."""
+    if "NO_EXTRACTABLE_TEXT" in verdict.rules:
+        return verdict
+    status = "REVIEW" if verdict.status == "CLEAN" else verdict.status
+    reasons = list(verdict.reasons) + ["NO_EXTRACTABLE_TEXT: document has no clean text"]
+    return Verdict(
+        status=status, score=verdict.score, rules=list(verdict.rules) + ["NO_EXTRACTABLE_TEXT"],
+        reasons=reasons,
+        findings=list(verdict.findings) + [Finding(rule_id="NO_EXTRACTABLE_TEXT",
+                                                   evidence="no clean text after verification", severity="Medium")],
+    )
+
+
+def _audit_filename(upload_id: str, sha256: str, ctx) -> None:
+    """ADR-041 A1: the original filename lives ONLY in the audit payload."""
+    orig = getattr(ctx, "original_filename", "") or ""
+    if orig and orig != ctx.filename:
+        try:
+            append_log("GATE_DECISION", {
+                "upload_id": upload_id, "sha256": sha256, "decision": "FILENAME_SANITISED",
+                "original_filename": orig[:500], "filename": ctx.filename, "outcome": ctx.outcome,
+            })
+        except Exception as exc:
+            _log_db_error("audit_filename", exc)
 
 
 def _audit_cache_hit(upload_id: str, sha256: str, cached: Phase1Output) -> None:
@@ -463,6 +512,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
     try:
         ctx = intake(file_bytes, filename, upload_id, config)
         record("stage1_intake", t0)
+        _audit_filename(upload_id, sha256, ctx)
 
         if ctx.outcome == "DUPLICATE":
             # Cache hit: return stored result (Section 12.4), audited (ADR-039 P3-20)
@@ -554,17 +604,28 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
 
     # ---- Stage 2: Verify (PDF) / non-PDF synthetic provenance ----
     flags: list = []
+    _page_sizes = None
+    _parse_status = None
     clean_artifact_sha256 = clean_hash([])
     if doc is None:
-        # DOCX -> clean text from CDR; text -> original bytes. No Stage 2 witness.
-        clean_text = sanitized_artifact.sanitized_bytes.decode("utf-8", errors="replace") if sanitized_artifact.sanitized_bytes else ""
+        # ADR-041 A2: DOCX -> visible paragraphs (hidden / white / tiny runs and
+        # comments excluded + reported); TXT -> normalised UTF-8 text. Both run
+        # the same injection scan + compute_verdict as PDF (strong -> QUARANTINE).
+        hidden_runs: list = []
+        if ctx.file_type == "docx" and file_bytes[:4] == b"PK\x03\x04":
+            try:
+                from stages.docx_text import extract_docx_text
+                dt = extract_docx_text(file_bytes, config.tiny_font_max_pt)
+                clean_text, hidden_runs = dt.text, dt.hidden
+            except Exception as exc:
+                _log_db_error("docx_text", exc)
+                clean_text = ""
+        else:
+            clean_text = sanitized_artifact.sanitized_bytes.decode("utf-8", errors="replace") if sanitized_artifact.sanitized_bytes else ""
         matched: List = _synthetic_words(clean_text)
         ocr_only: List = []
-        # S1-4: Non-PDF parity -> REVIEW (synthetic provenance)
-        if ctx.file_type in ("docx", "text"):
-            verdict = Verdict(status="REVIEW", score=0.0, rules=["NON_PDF_PARITY"], reasons=["non_pdf_synthetic_provenance_review"])
-        else:
-            verdict = Verdict(status="CLEAN", score=0.0, rules=[], reasons=["non_pdf_no_verify"])
+        verdict = _non_pdf_verdict(ctx.file_type, clean_text, hidden_runs)
+        _parse_status = "PARSED"
         block_hashes = [block_hash({"block_id": w.word_id, "page": w.page, "bbox": list(w.bbox),
                                     "verdict": w.classification or "UNCORROBORATED_NOT_VISIBLE"}) for w in matched]
         clean_artifact_sha256 = clean_hash(block_hashes) if block_hashes else clean_hash([])
@@ -575,6 +636,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
             result = yield _VerifyRequest(doc, sha256)
             (_page_reports, flags, matched, ocr_only, clean_text, verdict,
              _block_records, _parse_status, clean_artifact_sha256) = result
+            _page_sizes = {p.number: (float(p.rect.width), float(p.rect.height)) for p in doc}
             record("stage2_verify", t0)
         except Exception as exc:
             record("stage2_verify", t0)
@@ -583,6 +645,10 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
             _audit(upload_id, sha256, "FAILED", ["PIPELINE_ERROR"], out)
             _close(doc)
             return out
+
+    # ADR-041 A4: a document without clean text is never CLEAN
+    if not (clean_text or "").strip():
+        verdict = _with_no_extractable_text(verdict)
 
     # ---- Stage 3 post-gate (after Stage 2) ----
     t0 = start("stage3_post_gate")
@@ -614,6 +680,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
                 clean_artifact_sha256=clean_artifact_sha256,
                 raw_sha256=sha256,
                 sanitized_sha256=sanitized_artifact.sha256 if sanitized_artifact else None,
+                stage2_parse_status=_parse_status if seals_since(versions, (1, 3, 0)) else None,
             )
             _seal_early_exit(out, versions)
             _close(doc)
@@ -639,6 +706,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
             uploaded_at=ctx.uploaded_at,
             flag_records=_flag_words(matched),
             as_of=as_of_iso,
+            page_sizes=_page_sizes,
         )
         record("stage4_structure", t0)
     except Exception as exc:
@@ -687,6 +755,7 @@ def _phase1_engine(file_bytes: bytes, filename: str, upload_id: str, progress=No
             as_of=as_of_iso,
             confidence_model=CONFIDENCE_MODEL if getattr(structure_result, "content_tree", None) else None,
             normalised_roles=raw_roles(structure_result),
+            stage2_parse_status=_parse_status,
         )
 
         _run_verifier(output, file_bytes, clean_text, downstream_words, ctx, matched, sanitized_artifact)

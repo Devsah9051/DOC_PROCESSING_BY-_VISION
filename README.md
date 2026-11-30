@@ -15,7 +15,7 @@ Conditional scanner pipeline applied to every upload with 4 edge case fixes:
 1. **Magic-Byte Check** — rejects spoofed extensions / non-PDF & non-DOCX binaries
 2. **Encryption Check** — rejects password-protected/corrupt PDFs (422) before YARA can't see inside
 3. **Zip-Bomb Guard** — rejects recursive/oversized DOCX archives & path traversal
-4. **yara-python scan** — refined severity: High (/JS, /JavaScript, /OpenAction, /AA, /Launch, /RichMedia, /EmbeddedFile, /XFA, VBA macros, DDEAUTO) → BLOCKED; Medium (/Metadata, /AcroForm, /Annotations, external links, DOCX custom props) → targeted sanitization
+4. **yara-python scan** — refined severity: High (/JS, /JavaScript, /AA, /Launch, /RichMedia, /EmbeddedFile, /XFA, VBA macros, DDEAUTO; PDF keys confirmed in decompressed object dictionaries) → BLOCKED; /OpenAction is Informational; Medium (/Metadata, /AcroForm, /Annotations, external links, DOCX custom props) → targeted sanitization
 5. **Structural Parse Check** — pikepdf/pymupdf for PDF, defusedxml for DOCX; runs even on no-findings branch; corrupt files → BLOCKED
 6. **CDR Reconstruction (conditional)** — applied ONLY when YARA Medium findings exist; clean files skip CDR entirely, preserving text layer for Stage 2 fast path
 
@@ -48,37 +48,10 @@ python scripts/benchmark.py
 ```
 
 ## Config
-| Setting | Default | Description |
-|---------|---------|-------------|
-| dpi | 150 | Render DPI |
-| max_bytes | 10000000 | Max file size (10 MB) |
-| max_pages | 10 | Max pages per PDF |
-| max_pixels | 50000000 | Max render pixels per page |
-| max_compression_ratio | 100 | ZIP bomb compression ratio threshold |
-| max_zip_entries | 10000 | Max ZIP entries per DOCX |
-| scan_enabled | true | Enable malware scanning |
-| scan_engine | yara+cdr | Scanner engine (yara+cdr) |
-| cdr_dpi | 200 | CDR render DPI for PDF |
-| cdr_reconstruct_pdf | true | Apply CDR to PDF files |
-| cdr_reconstruct_docx | true | Apply CDR to DOCX files |
-| contrast_min | 1.5 | WCAG contrast threshold |
-| min_ink | 0.02 | Min ink share for NOT_VISIBLE |
-| suspicious_score | 5.0 | Review threshold for suspicion rating |
-| review_threshold | 2.0 | Review threshold for suspicion rating |
-| quarantine_threshold | 5.0 | Quarantine threshold for suspicion rating |
-| audit_rate | 0.05 | Audit sample rate |
-| pipeline_version | 1.0.0 | Pipeline version |
-| rules_version | 1.0.0 | Rules version |
-| ocr_timeout | 30 | Seconds per OCR call |
-| ocr_circuit_failure_threshold | 3 | OCR circuit breaker failure threshold |
-| ocr_circuit_open_seconds | 30 | OCR circuit breaker open duration |
-| ocr_batch_enabled | true | Enable batch OCR mode |
-| structure_layout_enabled | true | Enable line-based structure detection (ADR-020) |
-| structure_proposer_enabled | false | Enable §8.7 proposer agreement gate |
-| structure_content_tree_enabled | true | §8.9 content tree extraction; rendered in the UI "Content Tree" tab |
-| normalise_jd_enabled | false | Enable JD track value normalisation |
-| negative_pairs | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
-| verifier_enabled | false | Enable independent verifier L1-L3 per upload (ADR-025, ADR-036) |
+
+Every key, with its default, is in the generated table at the end of this file
+([Configuration (generated)](#configuration-generated)). It is regenerated from `app/config.py` with
+`PYTHONPATH=. python scripts/docs/config_table.py --write`; a test keeps `Config()` equal to `config/config.yaml`.
 
 ## Output: Phase1Output fields and the 3 statuses
 
@@ -184,18 +157,8 @@ npm run build      # production build (dist/)
 | `/audit/log` | GET | Append-only audit log chain + `chain_verified` |
 
 ### Config additions
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `structure_layout_enabled` | true | Enable line-based structure detection (ADR-020) |
-| `structure_proposer_enabled` | false | Enable §8.7 proposer agreement gate |
-| `structure_content_tree_enabled` | true | §8.9 content tree extraction; rendered in the UI "Content Tree" tab |
-| `normalise_jd_enabled` | false | Enable JD track value normalisation |
-| `negative_pairs` | [[java,javascript],[c,csharp]] | Negative-pair blocklist |
-| `verifier_enabled` | false | Enable independent verifier L1-L3 per upload (ADR-025, ADR-036) |
-| `structure_flags_feed_verdict` | false | Stage 4/5 flags may lift CLEAN→REVIEW (never QUARANTINE) (ADR-037) |
-| `proposer_agreement_threshold` | 0.8 | Proposer agreement gate, Jaccard over section names (ADR-037) |
-| `ocr_second_look_enabled` | true | Re-OCR crops of lines the full-page OCR missed (ADR-038) |
-| `ocr_second_look_max_regions` | 20 | Max second-look crops per document (ADR-038) |
+
+See [Configuration (generated)](#configuration-generated).
 
 ## Test Count
 **394 tests** (394 passed, 0 skipped with a reachable DB).
@@ -203,3 +166,81 @@ npm run build      # production build (dist/)
 ```bash
 DATABASE_URL=postgresql://postgres:password@localhost:5432/egca PYTHONPATH=. .venv/bin/pytest
 ```
+
+## Configuration (generated)
+
+<!-- config-table:start -->
+| Key | Default | Notes |
+|---|---|---|
+| `pipeline_version` | 1.3.0 | 1.3.0: ADR-041 Phase A (stage2_parse_status sealed, F4 real page sizes, DOCX paragraph text) |
+| `rules_version` | 1.0.0 |  |
+| `dpi` | 150 |  |
+| `max_bytes` | 10000000 |  |
+| `max_pages` | 10 |  |
+| `max_pixels` | 50000000 |  |
+| `max_compression_ratio` | 100 |  |
+| `max_zip_entries` | 10000 |  |
+| `max_pdf_objects` | 100000 |  |
+| `scan_enabled` | true |  |
+| `scan_engine` | yara+cdr |  |
+| `scan_poll_interval` | 5 | DEPRECATED: scanner runs synchronously in Stage 1 |
+| `scan_max_attempts` | 5 | DEPRECATED: scanner runs synchronously in Stage 1 |
+| `cdr_dpi` | 200 |  |
+| `cdr_reconstruct_pdf` | true |  |
+| `cdr_reconstruct_docx` | true |  |
+| `contrast_min` | 1.5 |  |
+| `min_ink` | 0.02 |  |
+| `ghost_diff_threshold` | 40 |  |
+| `ocr_margin` | 4 |  |
+| `iou_threshold` | 0.3 |  |
+| `fuzzy_threshold` | 85 |  |
+| `weights` | (dict, 15 entries - see config.yaml) |  |
+| `suspicious_score` | 5.0 |  |
+| `review_threshold` | 2.0 |  |
+| `quarantine_threshold` | 5.0 |  |
+| `audit_rate` | 0.05 |  |
+| `injection` | (dict, 2 entries - see config.yaml) |  |
+| `tiny_font_max_pt` | 6.0 |  |
+| `structure_layout_enabled` | true |  |
+| `heading_size_ratio` | 1.2 |  |
+| `gap_ratio` | 1.5 |  |
+| `structure_proposer_enabled` | false |  |
+| `structure_content_tree_enabled` | true |  |
+| `structure_flags_feed_verdict` | false | P2: M1-M5 / R8 / R9 may lift CLEAN->REVIEW (never QUARANTINE) |
+| `proposer_agreement_threshold` | 0.8 | P2: proposer agreement gate (Jaccard) |
+| `normalise_jd_enabled` | false |  |
+| `negative_pairs` | [["java", "javascript"], ["c", "csharp"]] |  |
+| `verifier_enabled` | false | default off (matches Config default); turns on L1-L3 per upload |
+| `max_concurrent_pages` | 4 |  |
+| `db_pool_min_size` | 2 |  |
+| `db_pool_max_size` | 10 |  |
+| `db_query_timeout` | 10 |  |
+| `metrics_enabled` | true |  |
+| `tracing_enabled` | false |  |
+| `log_format` | json |  |
+| `log_level` | INFO |  |
+| `version_service_enabled` | false |  |
+| `version_service_url` |  |  |
+| `version_service_timeout` | 5 |  |
+| `job_service_enabled` | false |  |
+| `job_service_url` |  |  |
+| `job_service_timeout` | 5 |  |
+| `near_dup_service_enabled` | false |  |
+| `near_dup_service_url` |  |  |
+| `near_dup_service_timeout` | 5 |  |
+| `circuit_failure_threshold` | 3 |  |
+| `circuit_open_seconds` | 60 |  |
+| `ocr_timeout` | 30 |  |
+| `ocr_audit_min_one_page` | true | ADR-039 P1-7: false = sample ~audit_rate of DOCUMENTS |
+| `unified_scoring` | false | ADR-039 P2-13: Stage 3 scores with the Stage 2 RULES weights (default off) |
+| `column_gutter_detection` | false | ADR-039 P3-21: per-page vertical-whitespace gutter columns (default off) |
+| `allowed_extensions` | [".pdf", ".docx", ".txt"] | ADR-041 A1: Stage 1 extension allowlist |
+| `structure_margin_pt` | 40.0 | ADR-041 A6: F4 margin (real page sizes) |
+| `structure_max_pt_per_char` | 15.0 | ADR-041 A6: F5 character-spacing limit |
+| `job_ttl_seconds` | 3600 | ADR-039 P3-17: evict finished in-memory jobs after this many seconds |
+| `ocr_circuit_failure_threshold` | 3 |  |
+| `ocr_circuit_open_seconds` | 30 |  |
+| `ocr_batch_enabled` | true |  |
+| `ocr_second_look_enabled` | true | ADR-038: re-OCR crops of lines the full-page OCR missed |
+| `ocr_second_look_max_regions` | 20 |  |
+<!-- config-table:end -->

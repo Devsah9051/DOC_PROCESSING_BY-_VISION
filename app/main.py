@@ -22,6 +22,7 @@ from app.pipeline import run_phase1, run_phase1_async
 # showed ghost diff + contrast at ~20 ms/page inline; a process pool is slower
 # (image pickling). process_pool stays None for API compatibility.
 _executor = None
+_OCR_WARMUP_ERROR: str | None = None  # ADR-041 A6
 _thread_pool: ThreadPoolExecutor | None = None
 
 
@@ -33,11 +34,16 @@ async def lifespan(app: FastAPI):
     _thread_pool = ThreadPoolExecutor(max_workers=config.max_concurrent_pages)
     # Initialize job manager with executors
     get_job_manager(process_pool=_executor, thread_pool=_thread_pool)
+    global _OCR_WARMUP_ERROR
     try:
         from stages.s2_verify.ocr_service import get_ocr_service
         get_ocr_service().warm_up()
-    except Exception:
-        pass
+        _OCR_WARMUP_ERROR = None
+    except Exception as exc:
+        # ADR-041 A6: never silent - logged, and /health reports "degraded"
+        _OCR_WARMUP_ERROR = f"{type(exc).__name__}: {exc}"[:300]
+        import logging
+        logging.getLogger("egca").error("OCR warm-up failed: %s", _OCR_WARMUP_ERROR)
     yield
     if _thread_pool:
         _thread_pool.shutdown(wait=True)
@@ -93,8 +99,12 @@ async def health():
     except Exception as e:
         deps["ocr"] = f"error: {e}"
     deps["circuits"] = {b.status()["name"]: b.status()["state"] for b in all_breakers()}
+    ocr = deps.get("ocr") if isinstance(deps.get("ocr"), dict) else {}
+    if _OCR_WARMUP_ERROR:
+        deps["ocr_warmup_error"] = _OCR_WARMUP_ERROR
+    degraded = deps["db"] != "ok" or bool(_OCR_WARMUP_ERROR) or not ocr.get("model_loaded")
     return {
-        "status": "ok",
+        "status": "degraded" if degraded else "ok",
         "pipeline_version": config.pipeline_version,
         "correlation_id": get_correlation_id(),
         "dependencies": deps,

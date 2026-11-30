@@ -30,6 +30,16 @@ RULES: dict[str, tuple] = {
     "COVERED_BY_SHAPE": ("Medium", 4.0, 3, False),
     # shape over text but the render witness says the word is visible: evidence only
     "COVERED_BY_SHAPE_INFO": ("Informational", 0.0, 3, False),
+    # ADR-041 A3: icons / bullets / dashes are glyphs, not text: never attack evidence
+    "ICON_GLYPH": ("Informational", 0.0, 3, False),
+    # ADR-041 A4: every attempted-and-failed OCR call is recorded (weight 0);
+    # a document without clean text is never CLEAN
+    "OCR_UNAVAILABLE": ("Informational", 0.0, 1, False),
+    # ADR-042 B3: W1 "not visible" that W3 read (evidence only)
+    "NOT_VISIBLE_UNCONFIRMED": ("Informational", 0.0, 3, False),
+    "NO_EXTRACTABLE_TEXT": ("Medium", 2.0, 1, False),
+    # ADR-041 A5: targeted CDR failed - original kept, needs review
+    "CDR_FAILED": ("Medium", 2.0, 1, False),
     "ZERO_WIDTH_CHAR": ("Medium", 3.0, 3, False),
     "BIDI_CHAR": ("Low", 1.0, 3, False),
     "TAG_CHAR": ("Medium", 3.0, 3, False),
@@ -89,6 +99,25 @@ def aggregate_flags(flags: list) -> list:
             result.append(flag)
             counts[key] += 1
     return result
+
+
+# ---- ADR-041 A3: ICON_GLYPH unification ----
+ICON_FONT_RE = re.compile(
+    r"awesome|icon|symbol|dingbat|wingding|fontello|glyph|material|socicon|tabler|zapf", re.I)
+_BULLET_DASH = set("\u2022\u25cf\u25e6\u25aa\u25ab\u25a0\u25a1\u25c6\u25c7\u25ba\u25b8\u2023\u2043\u2219\u00b7"
+                   "\u2013\u2014\u2015\u2012\u2010\u2011-\u2212*\u2192\u279c\u2794\u27a4\u2713\u2714\u2716")
+
+
+def is_icon_glyph_word(text: str, font: str = "") -> bool:
+    """A word is an ICON_GLYPH when its font is an icon font (FontAwesome,
+    tabler-icons, Socicon, Material, Dingbats, ...) or its text consists only of
+    private-use / bullet / dash characters."""
+    t = str(text or "").strip()
+    if not t:
+        return False
+    if ICON_FONT_RE.search(str(font or "")):
+        return True
+    return all(_is_private_use(c) or c in _BULLET_DASH or c.isspace() for c in t)
 
 
 def _has_chars(text: str, chars: str) -> bool:
@@ -279,6 +308,9 @@ def cheap_rules(word: dict, page_rect: pymupdf.Rect, page, shape_ctx: "PageShape
     text = word.get("text", "")
     size = float(word.get("size", 0) or 0)
     bbox = pymupdf.Rect(word.get("bbox", [0, 0, 0, 0]))
+    icon = is_icon_glyph_word(text, word.get("font", ""))
+    if icon:
+        flags.append(RuleFlag("ICON_GLYPH", f"icon glyph font={str(word.get('font', ''))[:40]}", "informational"))
 
     # tiny font
     if size and size < config.tiny_font_max_pt and text.strip():
@@ -322,13 +354,13 @@ def cheap_rules(word: dict, page_rect: pymupdf.Rect, page, shape_ctx: "PageShape
     if _mixed_script(text):
         flags.append(RuleFlag("MIXED_SCRIPT", f"scripts in '{text[:20]}'", "low"))
 
-    # private-use / icon-font chars
-    if _has_private_use(text):
+    # private-use / icon-font chars (never on ICON_GLYPH words - ADR-041 A3)
+    if _has_private_use(text) and not icon:
         flags.append(RuleFlag("PRIVATE_USE", "private-use/icon-font char", "medium"))
 
     # garbled text ratio
     gr = _garbled_ratio(text)
-    if gr > 0.30 and text.strip():
+    if gr > 0.30 and text.strip() and not icon:
         flags.append(RuleFlag("GARBLED", f"garbled_ratio={gr:.2f}", "medium"))
 
     return flags
@@ -343,7 +375,7 @@ def font_rules(word: dict) -> List[RuleFlag]:
     is_anomaly = "type3" in font_lower or "custom" in font_lower or "#" in font
     if is_anomaly and text.strip():
         flags.append(RuleFlag("FONT_ANOMALY", f"font={font}", "medium"))
-        if _garbled_ratio(text) > 0.20:
+        if _garbled_ratio(text) > 0.20 and not is_icon_glyph_word(text, font):
             flags.append(RuleFlag("GARBLED", "garbled with anomaly font", "medium"))
     return flags
 

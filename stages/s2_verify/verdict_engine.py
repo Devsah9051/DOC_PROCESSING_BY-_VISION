@@ -93,7 +93,11 @@ def _norm_tok(t: str) -> str:
 def _is_icon_glyph(w: dict, folded: str) -> bool:
     """Icon-font glyphs (FontAwesome & co.) OCR cannot read as text."""
     raw = str(w.get("text") or "").strip()
-    return bool(_ICON_FONT_RE.search(str(w.get("font") or ""))) and (len(raw) <= 2 or len(folded) <= 2)
+    if bool(_ICON_FONT_RE.search(str(w.get("font") or ""))) and (len(raw) <= 2 or len(folded) <= 2):
+        return True
+    # ADR-041 A3: one definition shared with the cheap rules
+    from stages.s2_verify.rules_engine import is_icon_glyph_word
+    return is_icon_glyph_word(raw, w.get("font") or "")
 
 
 def _line_tokens(ob: OcrBox) -> List[Tuple[str, Tuple[float, float, float, float]]]:

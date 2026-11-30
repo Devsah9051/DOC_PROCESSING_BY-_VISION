@@ -47,6 +47,14 @@ _EXTRA_ALIASES: Dict[str, List[str]] = {
     "awards": ["distinctions", "prix", "récompenses", "recompenses"],
     "references": ["références", "referencias"],
 }
+# ADR-043: common CV sections that were counted as spurious (EN + FR)
+SECTION_ALIASES.setdefault("languages", ["languages", "language skills", "langues",
+                                         "competences linguistiques", "compétences linguistiques"])
+SECTION_ALIASES.setdefault("interests", ["interests", "centres d'interet", "centres d'intérêt",
+                                         "centres d’intérêt", "centres d’interet", "loisirs", "activities",
+                                         "extracurricular activities", "activités", "activites"])
+SECTION_ALIASES.setdefault("volunteering", ["volunteering", "volunteer experience", "benevolat",
+                                            "bénévolat", "engagement associatif", "associations"])
 for _canon, _extra in _EXTRA_ALIASES.items():
     SECTION_ALIASES[_canon] = SECTION_ALIASES[_canon] + [a for a in _extra if a not in SECTION_ALIASES[_canon]]
 
@@ -514,6 +522,8 @@ class StructureResult:
     lines: List[Line] = field(default_factory=list)  # line-level structure (Section 8.8)
     proposer: Optional[Dict] = None          # §8.7 proposer agreement (when structure_proposer_enabled)
     content_tree: Optional[Dict] = None      # §8.9 content tree (when structure_content_tree_enabled)
+    blocks: Optional[List[Dict]] = None      # ADR-043 sealed Block records (blocks segmentation)
+    name_band: Optional[str] = None          # ADR-043 C4 name band text (-> personal.name)
 
 
 # ---------------------------------------------------------------------------
@@ -940,7 +950,7 @@ def _canonical_for(text: str, allow_contains: bool = False) -> Optional[str]:
     if canonical:
         return canonical
     for alias, canon in _ALIAS_TO_CANONICAL.items():
-        if text_l.startswith(alias + " ") or text_l.startswith(alias + ":"):
+        if text_l.startswith(alias + " "):
             return canon
     if allow_contains and len(text_l) <= 40:
         # Longest alias first so "work experience" wins over "experience".
@@ -1095,6 +1105,128 @@ def _segment_sections(
     return sections, rule_flags
 
 
+def _segment_sections_blocks(lines: List[Line], cfg, line_pitch: Optional[float], word_records):
+    """ADR-043 C1-C5: layout blocks -> per-document heading styles -> sections
+    with levels and parents. Returns (sections, rule_flags, block records, name text)."""
+    from stages.layout_blocks import (
+        merge_letter_spacing, build_blocks, name_band, heading_styles, style_of,
+        classify_heading, _is_heading_shaped,
+    )
+    by_id = {w.word_id: w for w in word_records}
+    pitch = line_pitch if line_pitch and line_pitch > 0 else 12.0
+    merge_letter_spacing(lines, by_id)
+    blocks = build_blocks(lines, by_id, pitch)
+    name_idx = set(name_band(lines, _canonical_for))
+    levels = heading_styles(lines, blocks, _canonical_for, name_idx)
+    block_of = {li: b for b in blocks for li in b.line_ids}
+    starts = {b.line_ids[0] for b in blocks}
+
+    heading: Dict[int, int] = {}
+    for i, ln in enumerate(lines):
+        if i in name_idx or ln.line_class == "PAGE_FURNITURE" or not _is_heading_shaped(ln):
+            continue
+        st = style_of(ln)
+        if i in starts and st in levels:
+            heading[i] = levels[st]
+        elif _canonical_for(ln.text) is not None and len(ln.text.split()) <= 4:
+            heading[i] = 1
+    # wrapped headings: same style, same level, gap < 0.6 x pitch
+    cont: Dict[int, int] = {}  # continuation line -> first heading line
+    for i in sorted(heading):
+        if i in cont:
+            continue
+        j = i + 1
+        while (j in heading and lines[j].page == lines[i].page and heading[j] == heading[i]
+               and style_of(lines[j]) == style_of(lines[i])
+               and (lines[j].gap_before if lines[j].gap_before is not None else 99.0) < 0.6 * pitch):
+            cont[j] = i
+            j += 1
+
+    sections: List[SchemaSection] = []
+    rule_flags: List[str] = []
+    current: Optional[SchemaSection] = None
+    current_l1: Optional[SchemaSection] = None
+
+    def _add_line(sec: SchemaSection, ln: Line, i: int) -> None:
+        sec.text = (sec.text + "\n" + ln.text) if sec.text else ln.text
+        sec.end_line = i
+        sec.page_end = ln.page
+        sec.word_ids.extend(ln.word_ids)
+        if ln.bbox:
+            sec.bbox = list(ln.bbox) if not sec.bbox else [min(sec.bbox[0], ln.bbox[0]), min(sec.bbox[1], ln.bbox[1]),
+                                                            max(sec.bbox[2], ln.bbox[2]), max(sec.bbox[3], ln.bbox[3])]
+        b = block_of.get(i)
+        if b is not None and b.block_id not in sec.block_ids:
+            sec.block_ids.append(b.block_id)
+
+    for i, ln in enumerate(lines):
+        if ln.line_class == "PAGE_FURNITURE":
+            continue
+        if i in cont:
+            first = cont[i]
+            if current is not None and current.start_line == first:
+                current.heading = (current.heading or "") + "\n" + ln.text
+                _add_line(current, ln, i)
+            continue
+        if i in heading:
+            parts = [ln.text] + [lines[j].text for j in sorted(cont) if cont[j] == i]
+            full = " ".join(parts)
+            label, method, conf = classify_heading(full, _ALIAS_TO_CANONICAL, _canonical_for)
+            level = heading[i]
+            parent = None
+            if level == 2 and current_l1 is not None:
+                parent = current_l1
+            if level == 2 and parent is None:
+                level = 1
+            if parent is not None and label == "other":
+                label = parent.name
+            if current is not None:
+                sections.append(current)
+            current = SchemaSection(
+                name=label, text=ln.text, start_line=i, end_line=i,
+                heading_line_id=ln.word_ids[0] if ln.word_ids else None, line_class="HEADING",
+                word_ids=list(ln.word_ids), bbox=list(ln.bbox) if ln.bbox else [],
+                section_id=f"s{len(sections)}", heading=ln.text, level=level,
+                parent_id=parent.section_id if parent else None, page_start=ln.page, page_end=ln.page,
+                block_ids=[block_of[i].block_id] if i in block_of else [], detection_method=method,
+                confidence=conf, validation_status="validated" if method in ("alias", "contains") else "unvalidated",
+            )
+            if level == 1:
+                current_l1 = current
+            continue
+        if current is None:
+            current = SchemaSection(
+                name="contact", text="", start_line=i, end_line=i, heading_line_id=None, line_class="BODY",
+                section_id="s0", heading=None, level=1, parent_id=None, page_start=ln.page, page_end=ln.page,
+                block_ids=[], detection_method="header", confidence=1.0, validation_status="validated",
+            )
+            current_l1 = current
+        _add_line(current, ln, i)
+    if current is not None:
+        sections.append(current)
+    for k, sec in enumerate(sections):  # stable ids in document order
+        old = sec.section_id
+        sec.section_id = f"s{k}"
+        for other in sections:
+            if other.parent_id == old:
+                other.parent_id = f"_tmp{k}"
+    for sec in sections:
+        if sec.parent_id and sec.parent_id.startswith("_tmp"):
+            sec.parent_id = "s" + sec.parent_id[4:]
+
+    seen = set()
+    for sec in sections:
+        if sec.level == 1 and sec.name not in ("other", "contact"):
+            if sec.name in seen:
+                rule_flags.append(RULE_R2)
+            seen.add(sec.name)
+        if sec.line_class == "HEADING" and sec.end_line == sec.start_line + (sec.heading or "").count("\n"):
+            rule_flags.append(RULE_R3)
+    rule_flags = list(dict.fromkeys(rule_flags))
+    name_text = " ".join(lines[i].text.strip() for i in sorted(name_idx)) or None
+    return sections, rule_flags, [b.record() for b in blocks], name_text
+
+
 _BULLETS = ('•', '-', '*', '●', '◦', '▪', '–')
 _BULLET_CHARS = '•-*●◦▪–'
 
@@ -1150,7 +1282,16 @@ def _build_content_tree(
     if lines:
         # Build (section, start_line, end_line) list
         sec_ranges = [(s, s.start_line, s.end_line) for s in sections]
+        # ADR-043: heading lines of block-segmented sections (incl. child
+        # sub-sections and wrapped continuation lines) are never body lines
+        heading_lines: Set[int] = set()
+        for sec in sections:
+            if getattr(sec, "level", 1) == 1 and sec.line_class == "HEADING":
+                n = 1 + (sec.heading or "").count("\n")
+                heading_lines.update(range(sec.start_line, sec.start_line + n))
         for li, ln in enumerate(lines):
+            if li in heading_lines:
+                continue
             for sec, sl, el in sec_ranges:
                 if sl <= li <= el:
                     section_line_map[sec.name].append(ln)
@@ -1959,12 +2100,15 @@ def _attest_content_tree(tree: Dict, sections, lines, word_records, date_interva
     personal = tree.get("personal") or {}
     if personal:
         tr = _tracer("contact")
+        whole = _SectionTracer([w for w in word_records if w.word_id in line_of], line_of)
         refs: Dict[str, Dict] = {}
         for f in ("name", "title", "email", "phone", "location"):
             val = personal.get(f)
             if not val:
                 continue
             ids, verbatim = tr.trace(val)
+            if not ids and f == "name":
+                ids, verbatim = whole.trace(val)
             refs[f] = {"word_ids": ids, "spans": spans_for(ids, by_id),
                        "provenance": "STATED" if ids and verbatim else "DERIVED"}
         link_refs = []
@@ -1989,7 +2133,7 @@ def _attest_content_tree(tree: Dict, sections, lines, word_records, date_interva
     return tree
 
 
-def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None, flag_records=None, as_of=None) -> StructureResult:
+def extract_structure(clean_text: str, word_records, track: str = "resume", uploaded_at: Optional[float] = None, flag_records=None, as_of=None, page_sizes=None) -> StructureResult:
     """Extract structured data from clean text + word records.
 
     Optimizations over previous implementation:
@@ -2035,13 +2179,20 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     lines: List[Line] = []
     body_median_size: Optional[float] = None
     line_pitch: float = 12.0
+    blocks_out = None
+    name_band_text = None
 
     if config.structure_layout_enabled and word_records:
         lines, body_median_size, line_pitch = _build_lines(word_records, config)
         lines = _classify_lines(lines, body_median_size, config)
-        sections, seg_rule_flags = _segment_sections(
-            lines, cfg=config, line_pitch=line_pitch, body_median_size=body_median_size,
-        )
+        if getattr(config, "structure_segmentation", "lines") == "blocks":
+            sections, seg_rule_flags, blocks_out, name_band_text = _segment_sections_blocks(
+                lines, config, line_pitch, word_records,
+            )
+        else:
+            sections, seg_rule_flags = _segment_sections(
+                lines, cfg=config, line_pitch=line_pitch, body_median_size=body_median_size,
+            )
         rule_flags.extend(seg_rule_flags)
     else:
         # Fallback: original line-based detection from clean_text
@@ -2397,19 +2548,23 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         if _has_f3_overlap(word_records):
             rule_flags.append(RULE_F3)
 
-        # F4: Text outside margins (page width 612pt, margins ~40pt)
+        # F4: Text outside margins - real page width per page (ADR-041 A6;
+        # page_sizes {page: (w, h)}, default US Letter) and config margin
+        margin = float(getattr(config, "structure_margin_pt", 40.0))
         for line in lines:
             if line.bbox and len(line.bbox) >= 4:
-                if line.bbox[0] < 40 or line.bbox[2] > 572:
+                pw = float((page_sizes or {}).get(line.page, (612.0, 792.0))[0])
+                if line.bbox[0] < margin or line.bbox[2] > pw - margin:
                     rule_flags.append(RULE_F4)
                     break
 
-        # F5: Unusual character spacing (bbox width vs text length)
+        # F5: Unusual character spacing (bbox width vs text length), config limit
+        max_ppc = float(getattr(config, "structure_max_pt_per_char", 15.0))
         for line in lines:
             if line.bbox and len(line.bbox) >= 4 and line.text.strip():
                 width = line.bbox[2] - line.bbox[0]
                 char_count = len(line.text.strip())
-                if char_count > 0 and width / char_count > 15:  # >15pt per char is unusual
+                if char_count > 0 and width / char_count > max_ppc:
                     rule_flags.append(RULE_F5)
                     break
 
@@ -2507,9 +2662,12 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
             track=track,
             as_of_year=as_of_date.year if as_of_date else None,
         )
+    tree_raw = dataclasses.asdict(content_tree) if content_tree else None
+    if tree_raw is not None and name_band_text:
+        tree_raw["personal"]["name"] = name_band_text  # ADR-043 C4: the name band, never a section
     content_tree_dict = _attest_content_tree(
-        dataclasses.asdict(content_tree), sections, lines, word_records, date_intervals, as_of_date, track,
-    ) if content_tree else None
+        tree_raw, sections, lines, word_records, date_intervals, as_of_date, track,
+    ) if tree_raw is not None else None
 
     # ------------------------------------------------------------------
     # Seal: record_root + pii_ref
@@ -2552,6 +2710,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         ],
         "content_tree": content_tree_dict,
     }
+    if blocks_out is not None:  # ADR-043: structural Block records (only when produced)
+        record_payload["blocks"] = blocks_out
     record_root = record_hash(record_payload)
 
     # PII ref: hash of PII fields only (pointer to encrypted PII store, not the PII itself)
@@ -2579,6 +2739,8 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
         lines=lines,
         proposer=proposer,
         content_tree=content_tree_dict,
+        blocks=blocks_out,
+        name_band=name_band_text,
     )
 
 

@@ -48,6 +48,9 @@ class IntakeContext:
     # Scanner output (Stage 5.2 — synchronous scan + CDR)
     sanitized_artifact: Optional[SanitizedArtifact] = None
     scan_findings: list[ScanFinding] = field(default_factory=list)
+    # ADR-041 A1: original (unsanitised) filename - audit payload only
+    original_filename: str = ""
+    text_encoding: Optional[str] = None
 
 
 def sha256_of(data: bytes) -> str:
@@ -130,18 +133,44 @@ def _build_version_id(sha256: str, seq: int) -> str:
 def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Optional[str] = None) -> IntakeContext:
     sha = sha256_of(file_bytes)
     size_bytes = len(file_bytes)
-    file_type, _, _ = magic_byte_check(file_bytes)
-    track = detect_track(filename)
     uploaded_at = time.time()
     raw_findings: list[ScanFinding] = []
+
+    # ADR-041 A1: target check order (size, empty, filename, extension,
+    # extension<->content, type structure) - first failure wins.
+    from stages.s1_precheck import precheck, decode_text
+    pre = precheck(file_bytes, filename, cfg)
+    original_filename = filename
+    filename = pre.filename or os.path.basename(str(filename or ""))
+    track = detect_track(filename)
+    if pre.outcome is not None:
+        findings = []
+        if pre.outcome == "BLOCKED":
+            findings.append(ScanFinding(
+                rule_id=pre.reason.upper(), stage="zip", scan_layer="zip", severity="High",
+                description=f"{pre.reason}: {pre.detail}"[:200],
+            ))
+        return IntakeContext(
+            outcome=pre.outcome, sha256=sha, size_bytes=size_bytes, filename=filename,
+            file_type=pre.content_type or "unknown", track=track,
+            version_id="", version_seq=0, uploaded_at=uploaded_at,
+            reason=pre.reason, scan_findings=findings,
+            original_filename=original_filename,
+        )
+    file_type = pre.content_type
+    scan_bytes = file_bytes
+    if file_type == "text" and pre.text_encoding not in (None, "utf-8"):
+        # UTF-8 BOM / UTF-16: downstream stages read normalised UTF-8 text
+        scan_bytes = decode_text(file_bytes, pre.text_encoding).encode("utf-8")
 
     # Derive job from filename for job_description track (spec §5.3 key: owner+job+track)
     if job is None and track == "job_description":
         stem = os.path.splitext(os.path.basename(filename))[0]
         job = stem or None
 
-    # 2.1 safe filename
-    if not is_safe_filename(filename):
+    # 2.1 safe filename (legacy strict check kept for callers of is_safe_filename;
+    # intake now sanitises to a basename in precheck - ADR-041 A1)
+    if False and not is_safe_filename(filename):
         return IntakeContext(
             outcome="REJECTED", sha256=sha, size_bytes=size_bytes, filename=filename,
             file_type=file_type, track=track,
@@ -410,7 +439,7 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
     artifact: Optional[SanitizedArtifact] = None
     scan_findings: list[ScanFinding] = []
     if cfg.scan_enabled:
-        artifact = scan_file(file_bytes, cfg, sha256=sha, doc=doc)
+        artifact = scan_file(scan_bytes, cfg, sha256=sha, doc=doc)
         scan_findings = [
             ScanFinding(
                 rule_id=f.rule_id,
@@ -478,6 +507,7 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
             file_type=file_type, track=track, job=job,
             version_id=version_id, version_seq=version_seq, uploaded_at=uploaded_at,
             page_count=page_count, encrypted=encrypted,
+            original_filename=original_filename, text_encoding=pre.text_encoding,
             cache_hit=False, cached_output=None, doc=doc,
             sanitized_artifact=artifact,
             scan_findings=all_findings,
@@ -490,8 +520,8 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         raw_sha256=sha,
         file_type=file_type,
         original_size=size_bytes,
-        sanitized_size=size_bytes,
-        sanitized_bytes=file_bytes,
+        sanitized_size=len(scan_bytes),
+        sanitized_bytes=scan_bytes,
         scan_engine="passthrough",
         infected=False,
         threat_name=None,
@@ -505,6 +535,7 @@ def intake(file_bytes: bytes, filename: str, upload_id: str, cfg=config, job: Op
         file_type=file_type, track=track, job=job,
         version_id=version_id, version_seq=version_seq, uploaded_at=uploaded_at,
         page_count=page_count, encrypted=encrypted,
+        original_filename=original_filename, text_encoding=pre.text_encoding,
         cache_hit=False, cached_output=None, doc=doc,
         sanitized_artifact=passthrough_artifact,
         scan_findings=[],

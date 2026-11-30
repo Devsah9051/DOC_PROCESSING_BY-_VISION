@@ -484,7 +484,7 @@ def _outcomes(request, monkeypatch):
     import stages.s3_govern as s3
     outs = {}
     outs["clean"] = pl.run_phase1(request.getfixturevalue("clean_pdf"), "r.pdf", "u")
-    outs["review_txt"] = pl.run_phase1(b"Jane Doe\n\nSkills\nPython\n", "r.txt", "u")
+    outs["review_txt"] = pl.run_phase1(b"Jane Doe\n\nSkills\nPython, SQL, Docker\n", "r.txt", "u")
     outs["blocked"] = pl.run_phase1(request.getfixturevalue("javascript_pdf"), "x.pdf", "u")
     outs["rejected"] = pl.run_phase1(request.getfixturevalue("corrupt_pdf"), "x.pdf", "u")
     outs["quarantine_s2"] = pl.run_phase1(request.getfixturevalue("injection_visible_pdf"), "x.pdf", "u")
@@ -517,8 +517,8 @@ def _legacy_failed(version):
     out = _failed_output("sha", "old", {})
     out.versions = {"pipeline_version": version, "rules_version": "1.0.0"}
     # a genuinely old row was hashed by the old model: no 1.2.0 fields (ADR-040)
-    from app.verifier import V12_FIELDS
-    out.report_hash = hashlib.sha256(json_dumps(out.model_dump(exclude=V12_FIELDS)).encode()).hexdigest()
+    from app.verifier import V12_FIELDS, V13_FIELDS
+    out.report_hash = hashlib.sha256(json_dumps(out.model_dump(exclude=V12_FIELDS | V13_FIELDS)).encode()).hexdigest()
     out.signature = seal_fields(out.report_hash, "", out.versions)
     return out
 

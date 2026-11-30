@@ -151,7 +151,7 @@ def test_two_column_reading_order(two_column_pdf):
 
 def test_output_has_versions_and_timings(clean_pdf):
     out = _run(clean_pdf)
-    assert out.versions["pipeline_version"] == "1.2.0"
+    assert out.versions["pipeline_version"] == "1.4.0"
     assert out.versions["rules_version"] == "1.0.0"
     assert "stage1_intake" in out.timings_ms
     assert "stage2_verify" in out.timings_ms
@@ -192,7 +192,7 @@ def test_javascript_pdf_quarantined(javascript_pdf):
 def test_text_end_to_end():
     """Plain text file passes through Stage 1, skips Stage 2 verify,
     reaches Stage 4/5 with text tokens. Non-PDF parity → REVIEW."""
-    text_bytes = _make_text("John Smith Product Manager")
+    text_bytes = _make_text("John Smith Product Manager\nExperience\nAcme | PM 2020 - 2023")
     out = _run(text_bytes, "resume.txt")
     # S1-4: Non-PDF parity — TXT cannot be verified by Stage 2 witness; tag synthetic provenance → REVIEW
     assert out.verdict.status == "REVIEW", out.verdict.reasons

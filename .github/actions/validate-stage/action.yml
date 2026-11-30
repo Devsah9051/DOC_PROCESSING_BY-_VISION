@@ -1,0 +1,26 @@
+name: "EGCA validate stage"
+description: "Run one validation stage script and mirror its output to the step summary."
+
+inputs:
+  stage:
+    description: "Stage name: preflight | lint | unit | integration | build | compat"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run ${{ inputs.stage }} stage
+      shell: bash
+      run: |
+        set +e
+        stage="${{ inputs.stage }}"
+        if [ "$stage" = "preflight" ]; then script="scripts/validate/preflight.py"; else script="scripts/validate/run_${stage}.py"; fi
+        python "$script" 2>&1 | tee "stage-${stage}.log"
+        rc=${PIPESTATUS[0]}
+        {
+          echo "### Stage: ${stage}"
+          echo '```'
+          cat "stage-${stage}.log"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        exit $rc

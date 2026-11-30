@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://egca.local/schemas/validation-report.json",
+  "title": "EGCA Validation Report (section 3.2)",
+  "type": "object",
+  "required": ["schema_version", "generated_at", "overall_pct", "gate", "exit_code", "stages", "issues", "ranked_issues"],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "generated_at": { "type": "string" },
+    "git_sha": { "type": "string" },
+    "overall_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+    "gate": { "type": "string", "enum": ["PASS", "BLOCK"] },
+    "exit_code": { "type": "integer", "enum": [0, 1] },
+    "weights": { "type": "object", "additionalProperties": { "type": "integer" } },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "status", "pct"],
+        "properties": {
+          "name": { "type": "string" },
+          "status": { "type": "string", "enum": ["PASS", "FAIL", "SKIP", "RUNNING"] },
+          "pct": { "type": "number", "minimum": 0, "maximum": 100 },
+          "duration_s": { "type": "number" },
+          "checks_total": { "type": "integer" },
+          "checks_passed": { "type": "integer" }
+        }
+      }
+    },
+    "issues": { "type": "array", "items": { "$ref": "#/definitions/issue" } },
+    "ranked_issues": { "type": "array", "items": { "$ref": "#/definitions/issue" } }
+  },
+  "definitions": {
+    "issue": {
+      "type": "object",
+      "required": ["id", "stage", "category", "severity", "message"],
+      "properties": {
+        "id": { "type": "string" },
+        "stage": { "type": "string" },
+        "category": { "type": "string" },
+        "severity": { "type": "string", "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] },
+        "message": { "type": "string" },
+        "suspected_cause": { "type": "string" },
+        "evidence": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": ["integer", "null"] }
+      }
+    }
+  }
+}

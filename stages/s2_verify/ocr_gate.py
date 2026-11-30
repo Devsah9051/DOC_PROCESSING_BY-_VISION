@@ -124,6 +124,7 @@ def run_ocr_gate(
     cfg,
     all_injection_texts: List[str],
     regions_out: dict | None = None,
+    pages: Set[int] | None = None,
 ) -> Tuple[List[OcrBox], dict, Set[int]]:
     """3.7 OCR gate: determine regions, run batch OCR, return (ocr_boxes, page_ocr_used, ocr_failed_pages).
 
@@ -138,6 +139,9 @@ def run_ocr_gate(
     ocr_failed_pages: Set[int] = set()
 
     for pno in range(len(doc)):
+        if pages is not None and pno not in pages:
+            page_ocr_used[pno] = False  # handled by the W2/W3 tiers (ADR-042)
+            continue
         page = doc[pno]
         words = [w for w in text_words if w["page"] == pno]
         orig = full_images[pno]

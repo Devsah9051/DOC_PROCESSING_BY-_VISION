@@ -73,6 +73,20 @@ def _attest_for(output: Phase1Output):
 # Fields that did not exist before pipeline_version 1.2.0: excluded when
 # recomputing an older row's early-exit hash so it keeps its recipe.
 V12_FIELDS = {"as_of", "seal_key_id", "confidence_model", "normalised_roles"}
+V13_FIELDS = {"stage2_parse_status"}  # ADR-041
+V14_FIELDS = {"structure_blocks"}     # ADR-043
+
+
+def _fields_newer_than(output) -> set:
+    from app.seal import seals_since
+    excl = set()
+    if not seals_since(output.versions, (1, 2, 0)):
+        excl |= V12_FIELDS
+    if not seals_since(output.versions, (1, 3, 0)):
+        excl |= V13_FIELDS
+    if not seals_since(output.versions, (1, 4, 0)):
+        excl |= V14_FIELDS
+    return excl
 
 
 # Outputs sealed by pipeline_version < 1.1.0 used legacy early-exit recipes
@@ -100,16 +114,14 @@ def _early_exit_hashes(output: Phase1Output) -> set:
     sealed by an older pipeline_version, so old rows keep verifying."""
     import json
     forms = set()
-    exclude = {"signature", "report_hash", "timings_ms"}
-    if not seals_key_id(output.versions):
-        exclude |= V12_FIELDS
+    exclude = {"signature", "report_hash", "timings_ms"} | _fields_newer_than(output)
     try:
         forms.add(norm_hash(output.model_dump(exclude=exclude)))
     except Exception:
         pass
     if is_legacy_output(output):
         try:
-            d = output.model_dump(exclude=V12_FIELDS)
+            d = output.model_dump(exclude=V12_FIELDS | V13_FIELDS | V14_FIELDS)
             d["report_hash"] = ""
             d["signature"] = ""
             forms.add(hashlib.sha256(json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest())
@@ -272,6 +284,7 @@ def verify_l2_reproduce(
             as_of=output.as_of,
             confidence_model=output.confidence_model,
             normalised_roles=raw_roles(structure_result),
+            stage2_parse_status=output.stage2_parse_status,
         )
 
         hash_ok = reproduced.report_hash == output.report_hash

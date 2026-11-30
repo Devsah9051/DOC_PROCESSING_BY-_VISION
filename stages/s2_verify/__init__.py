@@ -71,6 +71,8 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                     # decided after the render witness (ghost diff) below
                     w["_covered_ev"] = r.evidence
                     continue
+                if r.rule_id == "ICON_GLYPH":
+                    w["icon_glyph"] = True
                 flags.append((r.rule_id, r.evidence, r.severity, pno))
                 w["flags"].append(r.rule_id)
                 page_flags.append(Flag(rule_id=r.rule_id, evidence=r.evidence, severity=r.severity))
@@ -104,13 +106,15 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
                 crop_e = _crop(erased, bbox, scale, margin) if erased is not None else None
                 if crop_o is not None and crop_e is not None:
                     gd = ghost_diff(crop_o, crop_e)
-                    w["visible"] = not gd.not_visible
+                    # ADR-041 A3: glyph-only words never produce NOT_VISIBLE
+                    nv = gd.not_visible and not w.get("icon_glyph")
+                    w["visible"] = not nv
                     w["ink"] = gd.ink
-                    if gd.not_visible:
-                        ev = f"word '{w['text']}' ink={gd.ink:.2f}"
-                        flags.append(("NOT_VISIBLE", ev, "high", pno))
+                    if nv:
+                        # ADR-042 B3: a W1 candidate; it becomes a finding in
+                        # _finalize_not_visible only if W3 cannot read the word
+                        w["_nv_ev"] = f"word '{w['text']}' ink={gd.ink:.2f}"
                         w["flags"].append("NOT_VISIBLE")
-                        page_flags.append(Flag(rule_id="NOT_VISIBLE", evidence=ev, severity="high"))
                     else:
                         w["visible"] = True
                 else:
@@ -161,6 +165,59 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
             ocr_used=False,
         )
     )
+
+
+def _tiers_on(cfg) -> bool:
+    from stages.s2_verify.ocr import tiers_supported
+    return bool(getattr(cfg, "ocr_tiered_witness", False)) and tiers_supported()
+
+
+def _w4_pages(page_images: dict, text_words: List[dict], n_pages: int, audit_sample, cfg) -> set:
+    """W4 (full OCR): pages with no / too little text layer or a failed erase
+    (+ the audit page while ocr_audit_min_one_page is on, one-release fallback)."""
+    counts: dict = defaultdict(int)
+    for w in text_words:
+        if str(w.get("text", "")).strip():
+            counts[w["page"]] += 1
+    pages = {pno for pno, (_o, _e, needs) in page_images.items() if needs}
+    pages |= {pno for pno in range(n_pages) if counts.get(pno, 0) < MIN_TEXT_LAYER_WORDS}
+    if getattr(cfg, "ocr_audit_min_one_page", False):
+        pages |= set(audit_sample)
+    return pages
+
+
+def _apply_tiers(tr, text_words, ocr_boxes, all_injection_texts, ocr_regions, page_ocr_used, failed_pages):
+    ocr_boxes.extend(tr.ocr_boxes)
+    all_injection_texts.extend(ob.text for ob in tr.ocr_boxes)
+    ocr_regions.update(tr.regions)
+    for pno in tr.used_pages:
+        page_ocr_used[pno] = True
+    failed_pages |= tr.failed_pages
+    for w in text_words:
+        if w["word_id"] in tr.confirmed_visible:
+            w["visible"] = True  # W3 read it: the W1 "not visible" was a false positive
+
+
+def _finalize_not_visible(text_words, flags, page_reports):
+    """ADR-042 B3: NOT_VISIBLE is a finding only when no tier read the word;
+    otherwise it stays as Informational evidence (NOT_VISIBLE_UNCONFIRMED)."""
+    for w in text_words:
+        ev = w.pop("_nv_ev", None)
+        if ev is None:
+            continue
+        pno = w["page"]
+        if w.get("visible") is False:
+            rid, sev = "NOT_VISIBLE", "high"
+        else:
+            rid, sev, ev = "NOT_VISIBLE_UNCONFIRMED", "informational", ev + " (W3 read the word)"
+            w["flags"] = ["NOT_VISIBLE_UNCONFIRMED" if f == "NOT_VISIBLE" else f for f in w.get("flags", [])]
+        flags.append((rid, ev, sev, pno))
+        if pno < len(page_reports):
+            page_reports[pno].flags.append(Flag(rule_id=rid, evidence=ev, severity=sev))
+            for wr in page_reports[pno].words:
+                if wr.word_id == w["word_id"]:
+                    wr.visible = bool(w.get("visible", True))
+                    wr.flags = list(w.get("flags", []))
 
 
 def _assign_columns(words: List) -> dict:
@@ -314,10 +371,19 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
 
     audit_sample = _audit_sample(sha256, len(doc))
     ocr_regions: dict = {}
+    tiered = _tiers_on(cfg)
+    w4 = _w4_pages(page_images, text_words, len(doc), audit_sample, cfg) if tiered else None
     ocr_boxes, page_ocr_used, ocr_failed_pages_from_ocr_gate = run_ocr_gate(
         doc, page_images, text_words, full_images, audit_sample, cfg, all_injection_texts,
-        regions_out=ocr_regions,
+        regions_out=ocr_regions, pages=w4,
     )
+    if tiered:
+        from stages.s2_verify.witness_tiers import run_tiers
+        from stages.s2_verify.ocr_service import get_ocr_service
+        tr = run_tiers(text_words, full_images, set(range(len(doc))) - w4, sha256, cfg, get_ocr_service())
+        _apply_tiers(tr, text_words, ocr_boxes, all_injection_texts, ocr_regions, page_ocr_used,
+                     ocr_failed_pages_from_ocr_gate)
+    _finalize_not_visible(text_words, flags, page_reports)
     for pno, used in page_ocr_used.items():
         if used:
             page_reports[pno].ocr_used = True
@@ -334,6 +400,9 @@ def verify_pages(doc: pymupdf.Document, sha256: str, cfg=config):
     # Pages where OCR succeeded (not in ocr_unavailable_pages) can verify text-layer words.
     # ocr_failed_pages (from run_ocr_gate) + ocr_needed_pages (erase failed) are unavailable.
     ocr_unavailable_pages = set(ocr_failed_pages_from_ocr_gate) | ocr_failure_pages
+    # ADR-041 A4: record every attempted-and-failed OCR call (Informational, weight 0)
+    for pno in sorted(ocr_failed_pages_from_ocr_gate):
+        flags.append(("OCR_UNAVAILABLE", f"page {pno} OCR attempted and failed", "informational", pno))
     # A page is OCR-available ONLY if OCR actually ran on it (ADR-038).
     ocr_available_pages = {pno for pno, used in page_ocr_used.items() if used} - ocr_unavailable_pages
     matched, ocr_only = classify_with_second_look(
@@ -450,7 +519,12 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
     # only the OCRService call (same as sync: timeout + circuit) runs in the pool.
     ocr_regions: dict = {}
     page_regions: dict = {}
+    tiered = _tiers_on(cfg)
+    w4 = _w4_pages(page_images, text_words, len(doc), audit_sample, cfg) if tiered else None
     for pno in range(len(doc)):
+        if w4 is not None and pno not in w4:
+            page_regions[pno] = []  # handled by the W2/W3 tiers (ADR-042)
+            continue
         page = doc[pno]
         words = [w for w in text_words if w["page"] == pno]
         erased, needs_ocr = page_images[pno][1], page_images[pno][2]
@@ -482,6 +556,15 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
             page_reports[pno].ocr_used = True
         if failed:
             ocr_failed_pages_from_ocr_gate.add(pno)
+    if tiered:
+        from stages.s2_verify.witness_tiers import run_tiers
+        tr = await asyncio.to_thread(run_tiers, text_words, full_images, set(range(len(doc))) - w4,
+                                     sha256, cfg, ocr_service)
+        _apply_tiers(tr, text_words, ocr_boxes, all_injection_texts, ocr_regions, page_ocr_used,
+                     ocr_failed_pages_from_ocr_gate)
+        for pno in tr.used_pages:
+            page_reports[pno].ocr_used = True
+    _finalize_not_visible(text_words, flags, page_reports)
 
     # OCR failure only matters for pages that actually needed OCR (erase failed)
     ocr_needed_pages = {pno for pno, (_, _, needs) in page_images.items() if needs}
@@ -493,6 +576,9 @@ async def verify_pages_async(doc, sha256, cfg=config, process_pool=None, thread_
     # Pages where OCR succeeded (not in ocr_unavailable_pages) can verify text-layer words.
     # ocr_failed_pages (from run_ocr_gate) + ocr_needed_pages (erase failed) are unavailable.
     ocr_unavailable_pages = set(ocr_failed_pages_from_ocr_gate) | ocr_failure_pages
+    # ADR-041 A4: record every attempted-and-failed OCR call (Informational, weight 0)
+    for pno in sorted(ocr_failed_pages_from_ocr_gate):
+        flags.append(("OCR_UNAVAILABLE", f"page {pno} OCR attempted and failed", "informational", pno))
     # A page is OCR-available ONLY if OCR actually ran on it (ADR-038).
     ocr_available_pages = {pno for pno, used in page_ocr_used.items() if used} - ocr_unavailable_pages
     matched, ocr_only = await asyncio.to_thread(

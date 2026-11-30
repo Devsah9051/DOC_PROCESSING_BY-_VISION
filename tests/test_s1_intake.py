@@ -99,7 +99,12 @@ def test_intake_corrupt_pdf_rejected(corrupt_pdf):
 
 
 def test_intake_unsafe_filename_rejected(clean_pdf_bytes):
+    # ADR-041 A1: names are reduced to a safe basename; REJECTED only when
+    # nothing remains. Shell metacharacters are inert in a basename.
     ctx = intake(clean_pdf_bytes, "file;rm -rf.pdf", "u1")
+    assert ctx.outcome == "READY" and ctx.filename == "file;rm -rf.pdf"
+    ctx.doc.close()
+    ctx = intake(clean_pdf_bytes, "../..", "u1")
     assert ctx.outcome == "REJECTED"
     assert ctx.reason == "unsafe_filename"
 
@@ -126,7 +131,9 @@ def test_intake_docx_archive_bomb_blocked():
 
 
 def test_intake_docx_unsafe_filename_rejected():
-    ctx = intake(_make_docx(), "file;evil.docx", "u1")
+    ctx = intake(_make_docx(), "../../dir/file;evil.docx", "u1")
+    assert ctx.filename == "file;evil.docx"  # basename only (ADR-041 A1)
+    ctx = intake(_make_docx(), "/..\\..", "u1")
     assert ctx.outcome == "REJECTED"
     assert ctx.reason == "unsafe_filename"
 
@@ -134,7 +141,7 @@ def test_intake_docx_unsafe_filename_rejected():
 # --- intake: plain text ---
 
 def test_intake_text_ready():
-    ctx = intake(b"Hello world\nThis is a resume.", "resume.txt", "u1")
+    ctx = intake(b"Hello world\nThis is a resume of a software engineer.", "resume.txt", "u1")
     assert ctx.outcome == "READY"
     assert ctx.file_type == "text"
     assert ctx.doc is None
@@ -143,9 +150,9 @@ def test_intake_text_ready():
 # --- intake: not a PDF ---
 
 def test_intake_not_a_pdf_rejected():
-    ctx = intake(b"\x89PNG\r\n\x1a\n", "resume.pdf", "u1")
+    ctx = intake(b"\x89PNG\r\n\x1a\n" + b"\x00\xff" * 32, "resume.pdf", "u1")
     assert ctx.outcome == "REJECTED"
-    assert ctx.reason == "unsupported_file_type"
+    assert ctx.reason == "type_mismatch"  # ADR-041 A1: extension <-> content
 
 
 # --- intake: suspicious PDF objects ---
@@ -471,8 +478,8 @@ def test_intake_rejected_file_no_ready_row(clean_pdf_bytes, monkeypatch):
     monkeypatch.setattr(s1, "get_version", fake_get_version)
     monkeypatch.setattr(s1, "register_version", fake_register_version)
 
-    # Unsafe filename → REJECTED, should not register
-    ctx = intake(clean_pdf_bytes, "file;rm -rf.pdf", "u1")
+    # Unsafe filename (nothing left after sanitising) → REJECTED, should not register
+    ctx = intake(clean_pdf_bytes, "../..", "u1")
     assert ctx.outcome == "REJECTED"
     assert ctx.reason == "unsafe_filename"
     assert len(register_calls) == 0, "register_version must not be called for REJECTED files"

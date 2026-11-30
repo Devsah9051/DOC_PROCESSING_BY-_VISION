@@ -135,6 +135,17 @@ def _paddleocr_major() -> int:
         return 0
 
 
+def tiers_supported() -> bool:
+    """W2/W3 need PaddleOCR 3.x TextDetection / TextRecognition (ADR-042)."""
+    if _paddleocr_major() < 3:
+        return False
+    try:
+        from paddleocr import TextDetection, TextRecognition  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
 def invoke_ocr(model, image_rgb):
     """2.x exposes .ocr(); 3.x exposes .predict() (its .ocr() is a deprecated alias)."""
     if hasattr(model, "predict") and (_paddleocr_major() >= 3 or not hasattr(model, "ocr")):

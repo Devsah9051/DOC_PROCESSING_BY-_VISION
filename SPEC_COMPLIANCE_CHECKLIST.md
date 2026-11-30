@@ -21,7 +21,7 @@
 - [x] `block_hash` (Stage 2) — per block hash — `app/hash.py`
 - [x] `clean_artifact_sha256` (Stage 2) — ordered block hashes + versions — `app/hash.py`
 - [x] `record_root` (Stage 4) — structured record root — `stages/s4_structure.py`, `app/hash.py`
-- [x] `stage5_root` (Stage 5) — normalised record root — `app/s5_normalise.py`
+- [x] `stage5_root` (Stage 5) — normalised record root — `stages/s5_normalise.py`
 - [x] `file_state_hash` (Stage 3 post-gate + sealer) — effective risk tier, suspicion status, parse status, findings, warnings — `app/pipeline.py`
 - [x] `seal` (Sealer) — Ed25519 signature over stage5_root + file_state_hash + versions — `app/seal.py`
 

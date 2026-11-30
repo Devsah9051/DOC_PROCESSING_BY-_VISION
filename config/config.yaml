@@ -1,4 +1,6 @@
-pipeline_version: "1.2.0"  # 1.2.0: as_of / seal key id / typed-entry attestation (ADR-040); 1.1.0: canonical early-exit seal (ADR-038)
+pipeline_version: "1.4.0"  # 1.4.0: ADR-043 Phase C (blocks, heading styles, section records); 1.3.0: ADR-041 Phase A
+#  # 1.3.0: ADR-041 Phase A (stage2_parse_status sealed, F4 real page sizes, DOCX paragraph text)
+#  # 1.2.0: as_of / seal key id / typed-entry attestation (ADR-040); 1.1.0: canonical early-exit seal (ADR-038)
 rules_version: "1.0.0"
 
 # intake
@@ -119,10 +121,18 @@ circuit_open_seconds: 60
 
 # OCR service (ADR-027)
 ocr_timeout: 30
+allowed_extensions: [".pdf", ".docx", ".txt"]   # ADR-041 A1: Stage 1 extension allowlist
+structure_margin_pt: 40.0         # ADR-041 A6: F4 margin (real page sizes)
+structure_max_pt_per_char: 15.0   # ADR-041 A6: F5 character-spacing limit
+structure_segmentation: blocks  # ADR-043: blocks (layout -> heading styles -> sections) | lines (legacy)
 column_gutter_detection: false  # ADR-039 P3-21: per-page vertical-whitespace gutter columns (default off)
 unified_scoring: false   # ADR-039 P2-13: Stage 3 scores with the Stage 2 RULES weights (default off)
 job_ttl_seconds: 3600    # ADR-039 P3-17: evict finished in-memory jobs after this many seconds
-ocr_audit_min_one_page: true  # ADR-039 P1-7: false = sample ~audit_rate of DOCUMENTS
+ocr_audit_min_one_page: false  # ADR-042 B4: fallback flag kept one release (W2+W3 replace the audit page)
+ocr_tiered_witness: true  # ADR-042: W2 text detection on every page + W3 targeted line recognition
+ocr_sample_lines_per_page: 8  # ADR-042 W3: sha256-keyed sample of K lines per page
+ocr_det_model: PP-OCRv5_mobile_det  # ADR-042 W2 model
+ocr_rec_model: en_PP-OCRv5_mobile_rec  # ADR-042 W3 model
 ocr_circuit_failure_threshold: 3
 ocr_circuit_open_seconds: 30
 ocr_batch_enabled: true

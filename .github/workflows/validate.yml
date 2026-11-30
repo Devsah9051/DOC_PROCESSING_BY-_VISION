@@ -1,0 +1,72 @@
+name: EGCA Validation Gate
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup toolchain
+        uses: ./.github/actions/setup
+        with:
+          node: "true"
+
+      - name: Preflight
+        uses: ./.github/actions/validate-stage
+        with:
+          stage: preflight
+
+      # Collect-all stages: never abort the run, so every issue is reported.
+      - name: Lint
+        continue-on-error: true
+        uses: ./.github/actions/validate-stage
+        with:
+          stage: lint
+
+      - name: Unit
+        continue-on-error: true
+        uses: ./.github/actions/validate-stage
+        with:
+          stage: unit
+
+      - name: Integration
+        continue-on-error: true
+        uses: ./.github/actions/validate-stage
+        with:
+          stage: integration
+
+      # Build is fail-fast ON: a failure stops the pipeline here.
+      - name: Build
+        uses: ./.github/actions/validate-stage
+        with:
+          stage: build
+
+      - name: Compat
+        continue-on-error: true
+        uses: ./.github/actions/validate-stage
+        with:
+          stage: compat
+
+      - name: Report
+        if: always()
+        run: python scripts/validate/report.py
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-artifacts
+          path: .validate/artifacts/
+          if-no-files-found: warn

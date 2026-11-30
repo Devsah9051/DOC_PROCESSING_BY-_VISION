@@ -138,9 +138,9 @@
 | 133 | `stages/s4_structure.py` | P2: M1-M5 mapping (no double count, M2/M3 fire), real proposer agreement | DONE |
 | 134 | `app/pipeline.py` + `app/config.py` | P2: structure_flags_feed_verdict (default off); single `_phase1_engine` for sync/async | DONE |
 | 135 | `ARCHITECTURE_DECISIONS.md` + `stage_5_normalise/README.md` | ADR-037; ADR-020 lines correction; content tree attestation; test count 253 | DONE |
-| 136 | `stages/s2_verify/ocr.py` + `ocr_service.py` | PaddleOCR 2.x/3.x invoke/constructor/parser; oneDNN workaround (ADR-038) | DONE |
+| 136 | `stages/s2_verify/ocr.py` + `stages/s2_verify/ocr_service.py` | PaddleOCR 2.x/3.x invoke/constructor/parser; oneDNN workaround (ADR-038) | DONE |
 | 137 | `stages/s2_verify/verdict_engine.py` | Same-page line-vs-word matching, comparison folding, ICON_GLYPH, region scope | DONE |
-| 138 | `stages/s2_verify/__init__.py` + `ocr_gate.py` | OCR availability = OCR actually ran; region scopes; second look | DONE |
+| 138 | `stages/s2_verify/__init__.py` + `stages/s2_verify/ocr_gate.py` | OCR availability = OCR actually ran; region scopes; second look | DONE |
 | 139 | `stages/s4_structure.py` | Date false positives, month vocabulary, all-word links, F3, JD aliases, OcrBox conversion | DONE |
 | 140 | `app/pipeline.py` + `app/verifier.py` + `app/log.py` | Async off-loop, audits, canonical seals (pipeline 1.1.0), STRUCTURE_FEED, log kinds | DONE |
 | 141 | `ARCHITECTURE_DECISIONS.md` | ADR-038; test count 296 | DONE |

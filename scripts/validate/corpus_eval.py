@@ -53,6 +53,7 @@ def evaluate(corpus: Path) -> dict:
     spurious = []
     dup_docs = exp_section_docs = exp_entry_docs = 0
     entries_total = entries_complete = 0
+    per_doc: dict = {}  # sha256[:12] -> verdict (local JSON only, never in the markdown)
     files = sorted(corpus.glob("*.pdf"))
     for f in files:
         data = f.read_bytes()
@@ -61,6 +62,9 @@ def evaluate(corpus: Path) -> dict:
         except Exception:
             pages = 1
         out = pl.run_phase1(data, "resume.pdf", "corpus-eval")
+        import hashlib as _h
+        per_doc[_h.sha256(data).hexdigest()[:12]] = {"status": out.verdict.status,
+                                                     "rules": sorted(set(out.verdict.rules))}
         verdicts[out.verdict.status] += 1
         for r in set(out.verdict.rules):
             rules[r] += 1
@@ -113,6 +117,7 @@ def evaluate(corpus: Path) -> dict:
         "experience_entries_docs_pct": _pct(exp_entry_docs, exp_section_docs),
         "entries_complete_pct": _pct(entries_complete, entries_total),
         "entries_total": entries_total,
+        "per_doc": per_doc,
     }
 
 
@@ -150,7 +155,7 @@ def main() -> int:
         from scripts.eval.eval_labelled import evaluate as eval_labelled
         extra = eval_labelled()
         res["labelled"] = extra["fields"]
-    print(json.dumps({k: v for k, v in res.items()}, indent=2))
+    print(json.dumps({k: v for k, v in res.items() if k != "per_doc"}, indent=2))
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(res, indent=2), encoding="utf-8")
     if args.md_out:

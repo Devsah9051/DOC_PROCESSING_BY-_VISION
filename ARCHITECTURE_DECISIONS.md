@@ -63,7 +63,8 @@ Detected immediately after magic-byte check (before YARA). `pikepdf.open()` rais
 `raw_sha256` field stores the SHA-256 of the original upload, immutable even after CDR. `sanitized_artifact_uri` field records where the derived sanitized artifact is stored. Both hashes recorded in PostgreSQL audit table for forensic reproducibility.
 
 **Edge Case 4 — Refined YARA Severity Classification:**
-- **High (always quarantine, never strip):** `/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/RichMedia`, `/EmbeddedFile`, `/XFA`, `vbaProject.bin`, `DDEAUTO`, `PasswordError`
+- **High (always quarantine, never strip):** `/JavaScript`, `/JS`, `/AA`, `/Launch`, `/RichMedia`, `/EmbeddedFile`, `/XFA`, `vbaProject.bin`, `DDEAUTO`, `PasswordError`
+- **Correction (ADR-041 A7):** `/OpenAction` is **Informational** (a standard, benign catalog key), not High; it never blocks on its own. A JavaScript or Launch action reached through `/OpenAction` is still blocked by the `/JS` `/JavaScript` `/Launch` rules, confirmed in decompressed object dictionaries (ADR-039).
 - **Medium (safe to strip with targeted sanitization):** `/Metadata` (XMP), `/AcroForm` (non-XFA), `/Annotations`, external links (`http://`, `https://`, `file://`), DOCX custom properties (`docProps/custom.xml`)
 - ZIP bomb detection moved from YARA (false positive on `PK` signature) to dedicated `zip_bomb_guard()`
 
@@ -835,3 +836,59 @@ The Phase 2 typed extraction (field provenance, completeness, spans, confidence)
 ADR-039 completed as listed above.
 
 Tests: 394 passed (including Postgres-marked tests against a live DB in throwaway schemas).
+
+
+---
+
+## Decision ADR-041: Phase A — Intake & Deterministic Verification Parity (Pipeline Version 1.3.0)
+
+**Status:** Implemented  
+**Scope:** `stages/s1_intake.py`, `stages/s1_precheck.py`, `stages/docx_text.py`, `stages/s2_verify/rules_engine.py`, `stages/s2_verify/verdict_engine.py`, `app/schemas.py`, `app/seal.py`, `app/verifier.py`
+
+### Summary
+1. **Intake Validation Order & Hostile Protection:** Fixed order of intake validation: empty/min-size (32 bytes) -> sanitized basename -> extension allowlist -> magic byte/content consistency -> structure validation (DOCX XML sanity, BOM detection). Blocks 20 hostile payload vectors including ZIP bombs, traversal, polyglot PDFs, and corrupted DOCX archives.
+2. **Non-PDF Verdict Parity:** DOCX and TXT files receive identical injection scanning and verdict scoring as PDFs. Hidden runs (vanish, specVanish, webHidden), tiny fonts (<2pt), and white/near-white text in DOCX are isolated from clean text.
+3. **ICON_GLYPH Unification:** Symbol/icon fonts and single-character dingbats/bullets/arrows are unified under `ICON_GLYPH` with weight 0.0. Eliminates false positives (`PRIVATE_USE`, `GARBLED`, `NOT_VISIBLE`) on social/bullet glyphs.
+4. **NO_EXTRACTABLE_TEXT & OCR_UNAVAILABLE:** Empty/corrupted text layer produces `NO_EXTRACTABLE_TEXT` (REVIEW, not hard fail). OCR service unreachability records `OCR_UNAVAILABLE` with weight 0 (Informational audit trail).
+5. **Report Hash Versioning:** Sealed output version bumped to `1.3.0`. Backward-compatible verification for stored `1.0.0`, `1.1.0`, and `1.2.0` outputs preserved.
+
+---
+
+## Decision ADR-042: Phase B — Multi-Tier Visual Verification (W1–W4)
+
+**Status:** Implemented  
+**Scope:** `stages/s2_verify/witness_tiers.py`, `stages/s2_verify/ocr_service.py`, `stages/s2_verify/__init__.py`, `stages/s2_verify/verdict_engine.py`
+
+### Summary
+1. **Tiered Witness Pipeline:** Replaces uniform full-page OCR with multi-tier verification:
+   - **W1:** Fast raster ghost-diffing for erase and ink visibility.
+   - **W2:** High-speed text-region detection across all pages to locate bounding boxes.
+   - **W3:** Targeted crop recognition for flagged, unboxed, or low-confidence lines, plus a deterministic pseudo-random $K$-line audit sample ($K=8$).
+   - **W4:** Full-page OCR fallback reserved exclusively for scanned/image-only pages.
+2. **NOT_VISIBLE Corroboration:** `NOT_VISIBLE` findings from W1 raster differencing are treated as provisional and confirmed ONLY if W3 targeted recognition fails to read the word. When W3 reads the word, visibility is restored and the finding is recorded as `NOT_VISIBLE_UNCONFIRMED` (weight 0).
+3. **Synchronous & Asynchronous Driver Parity:** Both `verify_pages` and `verify_pages_async` execute identical tier algorithms, ensuring matching clean artifact hashes and verdicts.
+
+---
+
+## Decision ADR-043: Phase C — Deterministic Layout Segmentation & Content Tree (Pipeline Version 1.4.0)
+
+**Status:** Implemented  
+**Scope:** `stages/s4_structure.py`, `stages/layout_blocks.py`, `app/schemas.py`, `app/seal.py`, `app/verifier.py`
+
+### Summary
+1. **Layout-Aware Block Segmentation:** Group lines into visual and typographic blocks using line pitch, vertical gaps, and font styles.
+2. **Document Heading Styles & Levels:** Dynamic per-document heading style ranking (Level 1: canonical sections; Level 2: job/project/education entries). Eliminates spurious sections and duplicate section misclassifications.
+3. **Name Band Extraction:** Candidate names are extracted from the largest font in the top band of the first page, strictly excluding canonical section headings.
+4. **Letter-Spaced Heading Merging:** Merges fragmented letter-spaced characters (e.g. `E X P E R I E N C E` or French `d ’ i n t`) into canonical headings before segmentation.
+5. **ContentTree Enrichment:** Structured representation of personal details, experience, projects, education, certifications, and skills with explicit STATED/DERIVED field provenance and verification tracking.
+
+---
+
+## Decision ADR-044: Phase D — Owner-Scoped Governance & Version Isolation
+
+**Status:** Implemented  
+**Scope:** `stages/s1_intake.py`, `app/db.py`, `scripts/init_db.py`, `scripts/migrations/003_owner_aware_versions.sql`
+
+### Summary
+1. **Owner-Aware Version Registry:** Replaces global `UNIQUE(sha256, track)` with `UNIQUE(owner, sha256, track)`. Multiple tenants or users uploading identical CVs/documents do not collide, overwrite version sequences, or leak state across boundaries.
+2. **Migration 003:** Automatic idempotent schema migration (`003_owner_aware_versions.sql`) safely applied during DB initialization.

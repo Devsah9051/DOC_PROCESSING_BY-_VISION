@@ -69,6 +69,13 @@ class FileState(BaseModel):
     warnings: List[str] = []
 
 
+# Section record fields added in pipeline_version 1.4.0 (ADR-043). They are
+# dumped (and therefore hashed) ONLY when set, so stored 1.0-1.3 rows keep
+# their exact report_hash / record_root.
+SECTION_V14_FIELDS = ("section_id", "heading", "level", "parent_id", "page_start", "page_end",
+                      "block_ids", "detection_method", "confidence", "validation_status")
+
+
 class Section(BaseModel):
     name: str
     text: str
@@ -78,6 +85,24 @@ class Section(BaseModel):
     end_line: int = 0
     heading_line_id: Optional[str] = None  # line id of the section heading
     line_class: Optional[str] = None       # "HEADING" | "BODY" | "LIST_ITEM" | "PAGE_FURNITURE"
+    # ---- ADR-043 Section records (optional) ----
+    section_id: Optional[str] = None
+    heading: Optional[str] = None          # original heading text (wrapped lines joined by "\n")
+    level: Optional[int] = None            # 1 = section, 2 = sub-section
+    parent_id: Optional[str] = None
+    page_start: Optional[int] = None
+    page_end: Optional[int] = None
+    block_ids: Optional[List[str]] = None
+    detection_method: Optional[str] = None  # header | alias | contains | fuzzy | style
+    confidence: Optional[float] = None
+    validation_status: Optional[str] = None  # validated | unvalidated
+
+    def model_dump(self, **kwargs):
+        d = super().model_dump(**kwargs)
+        for k in SECTION_V14_FIELDS:
+            if k in d and d[k] is None:
+                del d[k]
+        return d
 
 
 class Field(BaseModel):
@@ -141,6 +166,10 @@ class Phase1Output(BaseModel):
     seal_key_id: Optional[str] = None      # first 16 hex of sha256(public key); also in the signed payload
     confidence_model: Optional[str] = None  # content-tree confidence formula id ("v1")
     normalised_roles: List[Dict] = []      # roles kept RAW (status UNMAPPED: no role taxonomy)
+    # ---- pipeline_version >= 1.3.0 (ADR-041), attested in report_hash ----
+    stage2_parse_status: Optional[str] = None  # PARSED | PARTIAL | PARSED_WITH_WARNINGS | PARSE_FAILED
+    # ---- pipeline_version >= 1.4.0 (ADR-043), attested in report_hash ----
+    structure_blocks: Optional[List[Dict]] = None  # sealed Block records (also in record_root)
 
 
 class IntakeResult(BaseModel):

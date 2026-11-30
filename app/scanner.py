@@ -1034,9 +1034,15 @@ def scan_file(file_bytes: bytes, cfg=config, sha256: str | None = None, doc=None
     if file_type == "pdf" and cfg.cdr_reconstruct_pdf:
         try:
             sanitized_bytes, cdr_method, cdr_applied = cdr_reconstruct_pdf_targeted(file_bytes)
-        except Exception:
-            # Fall back to full CDR (renders to images, destroys text layer)
-            sanitized_bytes, cdr_method, cdr_applied = cdr_reconstruct_pdf_full(file_bytes, dpi=cfg.cdr_dpi)
+        except Exception as exc:
+            # ADR-041 A5: never rasterise (that destroys the text layer the
+            # witness needs). Keep the original bytes + Medium CDR_FAILED -> REVIEW.
+            # cdr_reconstruct_pdf_full is kept but no longer called here.
+            sanitized_bytes, cdr_method, cdr_applied = file_bytes, "cdr_failed_original_kept", False
+            findings.append(ScanFinding(
+                rule_id="CDR_FAILED", stage="cdr", scan_layer="cdr", severity="Medium",
+                description=f"targeted CDR failed, original kept: {exc}"[:200],
+            ))
     elif file_type == "docx" and cfg.cdr_reconstruct_docx:
         sanitized_bytes, cdr_method, cdr_applied = cdr_reconstruct_docx(file_bytes)
     else:

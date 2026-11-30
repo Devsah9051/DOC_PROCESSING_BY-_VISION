@@ -12,7 +12,7 @@ from rapidfuzz import fuzz
 from app.config import config
 from app.db import cache_insert
 from app.hash import norm_hash, state_hash, parser_build_id
-from app.seal import seal_fields, seals_key_id, signer_key_id
+from app.seal import seal_fields, seals_key_id, seals_since, signer_key_id
 from app.schemas import (
     Phase1Output, WordRecord, FileState, StructureResult,
 )
@@ -328,6 +328,7 @@ def build_output(
     as_of: Optional[str] = None,
     confidence_model: Optional[str] = None,
     normalised_roles: Optional[List[dict]] = None,
+    stage2_parse_status: Optional[str] = None,
 ) -> Phase1Output:
     """6.2 Build Phase1Output with report_hash (stage5_root) and signature."""
     output = Phase1Output(
@@ -375,6 +376,10 @@ def build_output(
         output.seal_key_id = signer_key_id()
         output.confidence_model = confidence_model
         output.normalised_roles = list(normalised_roles or [])
+        if seals_since(versions, (1, 3, 0)):  # ADR-041
+            output.stage2_parse_status = stage2_parse_status
+        if seals_since(versions, (1, 4, 0)) and structure_result is not None:  # ADR-043
+            output.structure_blocks = getattr(structure_result, "blocks", None)
         attest = attest_fields(output)
 
     report_hash = compute_report_hash(
@@ -501,12 +506,21 @@ def _struct_items(items, kind: str, legacy: bool) -> list:
     return out
 
 
-# Fields added in pipeline_version 1.2.0 (ADR-040); attested in report_hash.
+# Fields added in pipeline_version 1.2.0 (ADR-040) / 1.3.0 (ADR-041);
+# attested in report_hash only for rows of that version or later.
 ATTEST_FIELDS_V12 = ("as_of", "seal_key_id", "confidence_model", "normalised_roles")
+ATTEST_FIELDS_V13 = ("stage2_parse_status",)
+ATTEST_FIELDS_V14 = ("structure_blocks",)
+ATTEST_BY_VERSION = (((1, 2, 0), ATTEST_FIELDS_V12), ((1, 3, 0), ATTEST_FIELDS_V13),
+                     ((1, 4, 0), ATTEST_FIELDS_V14))
 
 
 def attest_fields(output) -> dict:
-    return {k: getattr(output, k, None) for k in ATTEST_FIELDS_V12}
+    out = {}
+    for since, names in ATTEST_BY_VERSION:
+        if seals_since(output.versions, since):
+            out.update({k: getattr(output, k, None) for k in names})
+    return out
 
 
 def write_cache(sha256: str, output: Phase1Output):
