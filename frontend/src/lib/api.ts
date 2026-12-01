@@ -13,6 +13,18 @@ function join(base: string, path: string): string {
 
 export { join };
 
+/** ADR-048: optional API key (backend EGCA_API_KEY); sent as a header, or as a
+ *  query parameter where the browser cannot add headers (EventSource, <img>). */
+const API_KEY = (import.meta.env.VITE_API_KEY || "").trim();
+
+export function authHeaders(): Record<string, string> {
+  return API_KEY ? { "X-API-Key": API_KEY } : {};
+}
+
+export function withKey(url: string): string {
+  return API_KEY ? `${url}${url.includes("?") ? "&" : "?"}api_key=${encodeURIComponent(API_KEY)}` : url;
+}
+
 async function okOrThrow(res: Response, context: string): Promise<void> {
   if (res.ok) return;
   let text = "";
@@ -32,19 +44,19 @@ export async function postUpload(file: File, uploadId?: string): Promise<{
   const form = new FormData();
   form.append("file", file);
   if (uploadId) form.append("upload_id", uploadId);
-  const res = await fetch(join(VITE_API_BASE, "/upload"), { method: "POST", body: form });
+  const res = await fetch(join(VITE_API_BASE, "/upload"), { method: "POST", body: form, headers: authHeaders() });
   await okOrThrow(res, "Upload failed");
   return res.json();
 }
 
 export async function getJobResult(jobId: string): Promise<JobResult> {
-  const res = await fetch(join(VITE_API_BASE, `/jobs/${jobId}/result`));
+  const res = await fetch(join(VITE_API_BASE, `/jobs/${jobId}/result`), { headers: authHeaders() });
   await okOrThrow(res, "Result fetch failed");
   return res.json();
 }
 
 export async function getAuditLog(): Promise<{ entries: AuditEntry[]; chain_verified: boolean }> {
-  const res = await fetch(join(VITE_API_BASE, "/audit/log"));
+  const res = await fetch(join(VITE_API_BASE, "/audit/log"), { headers: authHeaders() });
   await okOrThrow(res, "Audit log fetch failed");
   return res.json();
 }
@@ -72,12 +84,12 @@ export interface PagePreview {
 
 /** ADR-047: in-memory page previews of a finished job (404 when unavailable). */
 export async function getJobPages(jobId: string): Promise<PagePreview[]> {
-  const res = await fetch(join(VITE_API_BASE, `/jobs/${jobId}/pages`));
+  const res = await fetch(join(VITE_API_BASE, `/jobs/${jobId}/pages`), { headers: authHeaders() });
   await okOrThrow(res, "Preview fetch failed");
   const body = await res.json();
   return body.pages ?? [];
 }
 
 export function pageImageUrl(jobId: string, page: number): string {
-  return join(VITE_API_BASE, `/jobs/${jobId}/pages/${page}.png`);
+  return withKey(join(VITE_API_BASE, `/jobs/${jobId}/pages/${page}.png`));
 }

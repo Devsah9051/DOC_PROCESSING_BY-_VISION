@@ -1198,3 +1198,52 @@ OCR at all (36 / 43 in one run).
 - No regression on born-digital files: CSV suite 120 / 120 CLEAN, 16 / 16 attacks, jobs found 96 → 98 %; 30 / 30
   attack PDFs; labelled set 1.0; 50 / 50 public PDFs CLEAN. Tests: 554 collected, 544 passed, 10 skipped.
 - Not improved: Stage 2 on full-page scans stays ~13 s/page (recognition cost is linear in line width on CPU).
+
+---
+
+## Decision ADR-048: Open issues from the ADR-046 / ADR-047 registers resolved — pipeline_version 1.6.1
+
+**Status:** Implemented (2026-12-01)
+**Scope:** `stages/docx_text.py`, `stages/s3_govern.py`, `stages/s5_normalise.py`, `stages/s2_verify/__init__.py`,
+`stages/s2_verify/ocr_service.py`, `app/circuit_breaker.py`, `app/security.py` (new), `app/main.py`, `app/jobs.py`,
+`stages/s4_structure.py`, `config/config.yaml`, frontend `lib/api.ts` / `lib/sse.ts`, tests
+(`tests/test_adr048_open_issues.py`, 12).
+
+Each item was re-verified against the code before it was fixed.
+
+1. **DOCX text hidden through a STYLE was clean text.** Only direct run properties were read. Effective properties
+   now resolve document defaults < paragraph-style chain < character-style chain < direct properties (`w:basedOn`
+   followed, cycles ignored): `w:vanish` / white / tiny set on a style is `HIDDEN_TEXT` / `LOW_CONTRAST` / `TINY_FONT`.
+2. **DOCX textbox text was read up to three times** (inside the parent paragraph, as its own paragraph, and from the
+   VML `mc:Fallback` copy) - skills were inflated. Read once. Footers are now part of the clean text; parts are read
+   with a size cap.
+3. **Stage 3 dropped the stronger of two findings with the same rule id** (first one won, so a Stage 1 High lost to a
+   Stage 2 Low): the higher severity is kept. Rules with no finding took "Medium"; they take the `RULES` registry
+   severity. Review / quarantine thresholds are read from the current config (were bound at import).
+4. **The seal depended on the verifier's config.** The content tree was hashed only when
+   `structure_content_tree_enabled` was on at verification time, so toggling the flag broke earlier seals or left a
+   present tree unsigned. It is hashed when present (Stage 4 builds it only with the flag on).
+5. **`INVISIBLE_RENDER_MODE` could never fire** (the render mode was read from span flags, which do not carry it).
+   Words drawn with render mode 3 / 7 are now marked from the text trace.
+6. **Config keys that did nothing:** `ocr_circuit_failure_threshold` / `ocr_circuit_open_seconds` now configure the
+   OCR circuit breaker (it hard-coded 3 / 30); `ocr_batch_enabled: false` now switches OCR off (documented for
+   `--no-ocr` runs, read nowhere); `cdr_dpi` and `suspicious_score` are marked unused / legacy in `config.yaml`.
+7. **Numeric date ranges mixed day/month orders** ("12/31/2019 - 01/05/2020" gave 2019-12-31 and 2020-05-01): one
+   order per range, decided by the side with a component > 12 (else DMY as before).
+8. **Line building was quadratic** (every word compared with every band of every page): bisection over the page's
+   bands, same band chosen.
+9. **API** (outside the sealed pipeline): optional API key (`EGCA_API_KEY`; header `X-API-Key`, or `api_key` query
+   parameter for GET where browsers cannot add headers; unset = open for local development); `upload_id` restricted
+   to 1-64 `[A-Za-z0-9._:-]` (it becomes the version owner); uploads rate-limited per client
+   (`upload_rate_per_minute`, 30); at most `max_concurrent_jobs` (2) pipelines at once, each within
+   `job_timeout_seconds` (900); `/audit/log` masks original file names. The frontend sends `VITE_API_KEY` when set.
+
+**Still open (by design / needs a decision):** seal canonicalisation changes (NFC on serialised JSON, `default=str`,
+NaN, no domain tag in the seal payload) alter every hash and need a versioned migration; authentication beyond a
+shared key (users / roles) is a product decision; a deterministic check for glyph-remapped fonts; scanned-page OCR
+speed (~13 s/page on CPU).
+
+### Measurements
+No regression: CSV suite 120 / 120 CLEAN, 16 / 16 attacks (section recall 99.3 → 100 %, titles 90.0 → 91.2 %, jobs
+complete 85.3 → 85.9 %); 30 / 30 attack PDFs; labelled set 1.0; 50 / 50 public PDFs CLEAN; 43 real resumes unchanged
+(all scans). Tests: 566 collected, 556 passed, 10 skipped.

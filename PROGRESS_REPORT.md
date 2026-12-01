@@ -1,17 +1,39 @@
 # EGCA Phase 1 — Progress Report and Issue Register
 
-**Date:** 2026-12-01 · **pipeline_version:** 1.6.0 (rules_version 1.1.0, taxonomy 2.0.0)
+**Date:** 2026-12-01 · **pipeline_version:** 1.6.1 (rules_version 1.1.0, taxonomy 2.0.0)
 **Plan:** "EGCA Phase 1 — Target Architecture & Implementation Plan" (Phases 0 → D, ADR-041 … 044) and
 `docs/architecture/EGCA_TARGET_ARCHITECTURE.md`. Fixes after `44421e7`: **ADR-045** (1.4.1, commit `6b0625d`) and
 **ADR-046** (1.5.0, commit `c2870c5`: hardening against suspicious resumes, OCR / structure / normalisation fixes) and
-**ADR-047** (1.6.0, this pass: real-life resumes — image intake, OCR text extraction, segmentation, result UI) in
-`ARCHITECTURE_DECISIONS.md`. Measured on Ubuntu, Python 3.11 venv from `uv.lock` (PaddleOCR 3.4.1 / Paddle 3.2.2,
+**ADR-047** (1.6.0, commit `248e066`: real-life resumes — image intake, OCR text extraction, segmentation, result
+UI) and **ADR-048** (1.6.1, this pass: open issues from the registers resolved) in `ARCHITECTURE_DECISIONS.md`. Measured on Ubuntu, Python 3.11 venv from `uv.lock` (PaddleOCR 3.4.1 / Paddle 3.2.2,
 PP-OCRv5 mobile), 8 CPU cores. This file is the single place for current status; `HANDOVER.md` §3/§5 and
 `DEBUGGING_REPORT.md` are older snapshots.
 
 ---
 
-## 0. This pass (ADR-047): 43 real-life resumes
+## 0a. This pass (ADR-048): open issues resolved
+
+Each open item from the ADR-046 / ADR-047 registers was re-verified in the code. These were still present and are
+now fixed, each with a regression test (`tests/test_adr048_open_issues.py`):
+
+| # | Issue | Fix |
+|---|---|---|
+| N46 | DOCX text hidden through a style read as clean text | Style chains resolved (defaults < paragraph < character < direct) |
+| N47 | DOCX textbox text read up to 3 times; footers ignored | Textboxes read once (no VML fallback copy); footers included; size-capped part reads |
+| N48 | Stage 3 kept the first of two same-id findings, even a weaker one | Higher severity kept; registry severity for rules without a finding; thresholds read live |
+| N49 | Seal depended on the verifier's `structure_content_tree_enabled` | Content tree hashed when present |
+| N50 | `INVISIBLE_RENDER_MODE` never fired | Render mode read from the text trace |
+| N51 | `ocr_circuit_*`, `ocr_batch_enabled` did nothing; `cdr_dpi`, `suspicious_score` unused | Wired / marked in `config.yaml` |
+| N52 | Numeric date ranges mixed day/month orders | One order per range |
+| N53 | Quadratic line building | Bisection, same result |
+| N54 | API: no key, any `upload_id`, unlimited uploads / jobs, file names in `/audit/log` | Optional API key, `upload_id` validation, rate limit, job cap + timeout, masked names |
+
+Still open, by design: seal canonicalisation changes need a versioned migration (they alter every hash); user /
+role authentication is a product decision; glyph-remapped fonts; scanned-page OCR speed.
+
+---
+
+## 0. Previous pass (ADR-047): 43 real-life resumes
 
 The owner supplied `43_Test_Resumes/` (local, git-ignored). All 43 are scans / photos inside PDFs with **no text
 layer**, so everything goes through OCR. Hand-made labels (`.r43_labels/`, git-ignored) were scored with
@@ -206,5 +228,6 @@ Regenerate the taxonomy after editing it: `python scripts/build_taxonomy.py`.
 2. **Job employer / title on scans (67 / 78 %).** Remaining errors are pairing slips between neighbouring entries in
    specific templates and employer names merged with locations.
 3. **Re-run the real-CV corpus gate** (the 66 born-digital CVs) with 1.6.0 when the corpus is available.
-4. **DOCX hidden text by style**, DOCX textbox duplication; API authentication / rate limits; seal canonicalisation
-   (versioned migration); deterministic check for glyph-remapped fonts; dead config keys (see ADR-046 notes).
+4. Seal canonicalisation (versioned migration); user / role authentication beyond the shared API key;
+   deterministic check for glyph-remapped fonts. (DOCX style-hidden text, textbox duplication, dead config keys and
+   the API limits were fixed in ADR-048.)

@@ -159,6 +159,11 @@ class OCRService:
         return OCRService._model
 
     def _check_circuit(self) -> bool:
+        # ADR-048: ocr_batch_enabled=false switches OCR off (documented for
+        # "--no-ocr" runs, but read nowhere): every OCR call is then unavailable,
+        # without counting as a failure
+        if not getattr(config, "ocr_batch_enabled", True):
+            return False
         return not OCRService._circuit.is_open
 
     def _record_success(self) -> None:

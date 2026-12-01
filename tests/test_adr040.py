@@ -81,7 +81,7 @@ def _stored(out: Phase1Output) -> Phase1Output:
 
 def test_as_of_sealed_and_l2_offline_from_stored_json(txt_out):
     assert txt_out.as_of and len(txt_out.as_of) == 10
-    assert txt_out.versions["pipeline_version"] == "1.6.0"
+    assert txt_out.versions["pipeline_version"] == "1.6.1"
     stored = _stored(txt_out)
     r = verify_l2_reproduce(stored)  # no in-memory context at all
     assert r.passed, r.detail

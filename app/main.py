@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
@@ -17,6 +17,7 @@ from app.log import get_log_chain, verify_chain
 from app.observability import setup_logging, metrics_response, get_correlation_id, set_correlation_id
 from app.circuit_breaker import all_breakers
 from app.pipeline import run_phase1, run_phase1_async
+from app.security import client_key, mask_audit, require_api_key, upload_limiter, validate_upload_id
 
 # ADR-039 P2-9: no ProcessPoolExecutor - benchmark (scripts/benchmark_process_pool.py)
 # showed ghost diff + contrast at ~20 ms/page inline; a process pool is slower
@@ -117,8 +118,10 @@ async def metrics():
     return Response(content=data, media_type=content_type)
 
 
-@app.post("/phase1")
-async def phase1(upload_id: str = Form(...), file: UploadFile = File(...)):
+@app.post("/phase1", dependencies=[Depends(require_api_key)])
+async def phase1(request: Request, upload_id: str = Form(...), file: UploadFile = File(...)):
+    upload_id = validate_upload_id(upload_id) or upload_id
+    upload_limiter.check(client_key(request), int(getattr(config, "upload_rate_per_minute", 30)))
     cid = get_correlation_id()
     set_correlation_id(cid)
     file_bytes = await read_capped(file, config.max_bytes)
@@ -130,10 +133,12 @@ async def phase1(upload_id: str = Form(...), file: UploadFile = File(...)):
     return JSONResponse(content=output.model_dump())
 
 
-@app.post("/upload")
-async def upload(upload_id: Optional[str] = Form(None), file: UploadFile = File(...)):
+@app.post("/upload", dependencies=[Depends(require_api_key)])
+async def upload(request: Request, upload_id: Optional[str] = Form(None), file: UploadFile = File(...)):
     """Accept a file, create a processing job, run the pipeline in the background,
     and return a job id for SSE polling."""
+    upload_id = validate_upload_id(upload_id)
+    upload_limiter.check(client_key(request), int(getattr(config, "upload_rate_per_minute", 30)))
     file_bytes = await read_capped(file, config.max_bytes)
     filename = file.filename or "upload.pdf"
     if not upload_id:
@@ -146,7 +151,7 @@ async def upload(upload_id: Optional[str] = Form(None), file: UploadFile = File(
     return JSONResponse(content={"job_id": job.job_id, "upload_id": upload_id, "status": "pending"})
 
 
-@app.get("/jobs/{job_id}/events")
+@app.get("/jobs/{job_id}/events", dependencies=[Depends(require_api_key)])
 async def job_events(job_id: str):
     """SSE stream of per-sub-task events for a job."""
     job = get_job_manager().get_job(job_id)
@@ -163,7 +168,7 @@ async def job_events(job_id: str):
     )
 
 
-@app.get("/jobs/{job_id}/result")
+@app.get("/jobs/{job_id}/result", dependencies=[Depends(require_api_key)])
 async def job_result(job_id: str):
     """Return the final Phase1Output for a completed job."""
     job = get_job_manager().get_job(job_id)
@@ -189,7 +194,7 @@ async def job_result(job_id: str):
     return JSONResponse(content=job.result)
 
 
-@app.get("/jobs/{job_id}/pages")
+@app.get("/jobs/{job_id}/pages", dependencies=[Depends(require_api_key)])
 async def job_pages(job_id: str):
     """ADR-047: page sizes (pt) of the in-memory previews of a finished job."""
     job = get_job_manager().get_job(job_id)
@@ -198,7 +203,7 @@ async def job_pages(job_id: str):
     return JSONResponse(content={"pages": [{k: v for k, v in p.items() if k != "png"} for p in job.previews]})
 
 
-@app.get("/jobs/{job_id}/pages/{page}.png")
+@app.get("/jobs/{job_id}/pages/{page}.png", dependencies=[Depends(require_api_key)])
 async def job_page_png(job_id: str, page: int):
     job = get_job_manager().get_job(job_id)
     if not job or not job.previews or not (0 <= page < len(job.previews)):
@@ -208,7 +213,7 @@ async def job_page_png(job_id: str, page: int):
                     headers={"Cache-Control": "private, max-age=600"})
 
 
-@app.get("/audit/log")
+@app.get("/audit/log", dependencies=[Depends(require_api_key)])
 async def audit_log():
     """Return the append-only audit log chain (newest first) plus chain-verified status."""
     try:
@@ -219,4 +224,5 @@ async def audit_log():
         entries = await asyncio.to_thread(get_log_chain, 100)
     except Exception:
         entries = []
-    return JSONResponse(content={"chain_verified": chain, "entries": entries})
+    # ADR-048: original file names are personal data - masked in the response
+    return JSONResponse(content={"chain_verified": chain, "entries": mask_audit(entries)})

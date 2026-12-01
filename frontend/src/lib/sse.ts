@@ -1,8 +1,8 @@
 import type { SubTaskEvent } from "@/types";
-import { VITE_API_BASE, join } from "./api";
+import { VITE_API_BASE, join, withKey } from "./api";
 
 export function openSSE(jobId: string, onEvent: (event: SubTaskEvent) => void, onClose?: () => void): () => void {
-  const url = join(VITE_API_BASE, `/jobs/${jobId}/events`);
+  const url = withKey(join(VITE_API_BASE, `/jobs/${jobId}/events`));
   const es = new EventSource(url, { withCredentials: true });
 
   es.onmessage = (ev: MessageEvent) => {

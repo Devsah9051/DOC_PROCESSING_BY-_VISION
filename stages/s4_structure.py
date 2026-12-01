@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import hashlib
 import re
 from dataclasses import dataclass, field, asdict
@@ -473,6 +474,34 @@ def _parse_date_raw(value: str) -> Optional[date]:
     return None
 
 
+_NUM_DATE_RE = re.compile(r"^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\s*$")
+
+
+def _parse_range_pair(start_raw: str, end_raw: Optional[str]):
+    """ADR-048: one day/month order for BOTH sides of a numeric range. Each side
+    was parsed alone (DMY first), so "12/31/2019 - 01/05/2020" gave 2019-12-31
+    (MDY, 31 > 12) and 2020-05-01 (DMY). A side with a component > 12 fixes the
+    order for the pair; otherwise DMY as before."""
+    ms = _NUM_DATE_RE.match(start_raw or "")
+    me = _NUM_DATE_RE.match(end_raw or "") if end_raw else None
+    if not (ms and me):
+        return (_parse_date_cached(start_raw) if start_raw else None,
+                _parse_date_cached(end_raw) if end_raw else None)
+    order = "DMY"
+    if any(int(m.group(2)) > 12 for m in (ms, me)):
+        order = "MDY"
+
+    def build(m):
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        y = y + 2000 if y < 100 else y
+        d, mo = (a, b) if order == "DMY" else (b, a)
+        try:
+            return date(y, mo, d)
+        except ValueError:
+            return None
+    return build(ms), build(me)
+
+
 F3_MIN_OVERLAP = 0.25
 
 
@@ -832,6 +861,7 @@ def _build_lines(word_records, cfg) -> List[Line]:
     # (page, band_representative_y) -> [words]
     raw_bands: Dict[Tuple[int, float], List] = {}
     band_order: List[Tuple[int, float]] = []
+    page_band_ys: Dict[int, List[float]] = {}
 
     _gutter = bool(getattr(cfg, "column_gutter_detection", False))
     for pg in sorted(page_words):
@@ -848,17 +878,18 @@ def _build_lines(word_records, cfg) -> List[Line]:
             else:
                 y0 = wr.bbox[1]
             matched_key = None
-            # Scan open bands for this page (they are ordered by insertion,
-            # roughly ascending y, so the first match is usually the right one)
-            for bk in band_order:
-                if bk[0] != pg:
-                    continue
-                if abs(y0 - bk[1]) <= tol:
-                    matched_key = bk
-                    break
+            # ADR-048: bands of this page are created in ascending y (words are
+            # visited in ascending y), so the FIRST band within tolerance is found
+            # by bisection - the linear scan over every band of every page was
+            # quadratic in document size. Same band chosen as before.
+            ys = page_band_ys.setdefault(pg, [])
+            k = bisect.bisect_left(ys, y0 - tol)
+            if k < len(ys) and ys[k] <= y0 + tol:
+                matched_key = (pg, ys[k])
             if matched_key is None:
                 matched_key = (pg, y0)
                 band_order.append(matched_key)
+                bisect.insort(ys, y0)
                 raw_bands[matched_key] = []
             raw_bands[matched_key].append(wr)
 
@@ -1796,9 +1827,8 @@ def _build_content_tree(
             end_raw   = m.group("end")   if hasattr(m, "groupdict") and "end"   in m.groupdict() else m.group(2)
         except (IndexError, AttributeError):
             return None
-        start_dt = _parse_date_cached(start_raw)
         is_present = _is_present(end_raw)
-        end_dt = None if is_present else _parse_date_cached(end_raw)
+        start_dt, end_dt = _parse_range_pair(start_raw, None if is_present else end_raw)
         return (
             start_dt.isoformat() if start_dt else None,
             end_dt.isoformat() if end_dt else None,
@@ -2889,8 +2919,7 @@ def extract_structure(clean_text: str, word_records, track: str = "resume", uplo
     for m in range_matches(clean_text, _as_of_year, _nd_spans):
         start_raw = m.group("start")
         end_raw = m.group("end")
-        start_parsed = _parse_date_cached(start_raw)
-        end_parsed = _parse_date_cached(end_raw) if not _is_present(end_raw) else None
+        start_parsed, end_parsed = _parse_range_pair(start_raw, None if _is_present(end_raw) else end_raw)
         
         # Find matching tokens (all words of both ends)
         start_wids, start_bbox = index.find_all(start_raw)

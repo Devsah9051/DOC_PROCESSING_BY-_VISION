@@ -75,7 +75,18 @@ class CircuitBreaker:
             }
 
 
-_ocr_breaker = CircuitBreaker(failure_threshold=3, open_seconds=30, name="ocr")
+def _ocr_breaker_settings() -> tuple[int, int]:
+    """ADR-048: config.ocr_circuit_failure_threshold / ocr_circuit_open_seconds
+    were documented but the breaker hard-coded 3 / 30."""
+    try:
+        from app.config import config
+        return (max(1, int(config.ocr_circuit_failure_threshold)), max(1, int(config.ocr_circuit_open_seconds)))
+    except Exception:
+        return 3, 30
+
+
+_ocr_breaker = CircuitBreaker(failure_threshold=_ocr_breaker_settings()[0], open_seconds=_ocr_breaker_settings()[1],
+                              name="ocr")
 _render_breaker = CircuitBreaker(failure_threshold=3, open_seconds=30, name="render")
 _db_breaker = CircuitBreaker(failure_threshold=5, open_seconds=30, name="db")
 _version_breaker = CircuitBreaker(failure_threshold=3, open_seconds=60, name="version_check")

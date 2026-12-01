@@ -425,8 +425,7 @@ def build_output(
         output.structure_conservation_ledger = structure_result.conservation_ledger
         output.structure_track = structure_result.track
         output.structure_proposer = structure_result.proposer
-        if config.structure_content_tree_enabled:
-            output.structure_content_tree = getattr(structure_result, "content_tree", None)
+        output.structure_content_tree = getattr(structure_result, "content_tree", None)
 
     # Stage 5 normalisation fields
     output.taxonomy_version = taxonomy_version or config.rules_version
@@ -527,10 +526,11 @@ def compute_report_hash(
         ),
         "structure_track": structure_result.track if structure_result else None,
         "structure_proposer": structure_result.proposer if structure_result else None,
+        # ADR-048: hashed when PRESENT (Stage 4 builds it only with the flag on),
+        # not by the verifier's current config: toggling the flag broke the
+        # seal of earlier outputs (or left a present tree unsigned)
         "structure_content_tree": (
-            getattr(structure_result, "content_tree", None)
-            if structure_result is not None and config.structure_content_tree_enabled
-            else None
+            getattr(structure_result, "content_tree", None) if structure_result is not None else None
         ),
         # Stage 5 normalisation fields (attested in seal)
         "normalised_tokens": normalised_tokens or [],

@@ -43,7 +43,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "confi
 
 @dataclass
 class Config:
-    pipeline_version: str = "1.6.0"
+    pipeline_version: str = "1.6.1"
     rules_version: str = "1.1.0"
     dpi: int = 150
     max_bytes: int = 10_000_000
@@ -124,6 +124,10 @@ class Config:
     structure_margin_pt: float = 40.0
     structure_max_pt_per_char: float = 15.0
     job_ttl_seconds: int = 3600  # ADR-039 P3-17: in-memory job eviction
+    # ADR-048 API guard / job limits
+    max_concurrent_jobs: int = 2
+    job_timeout_seconds: int = 900
+    upload_rate_per_minute: int = 30
     ocr_circuit_failure_threshold: int = 3
     ocr_circuit_open_seconds: int = 30
     ocr_batch_enabled: bool = True
@@ -141,7 +145,7 @@ class Config:
                 data = yaml.safe_load(f) or {}
         weights = data.get("weights", dict(DEFAULT_WEIGHTS))
         return cls(
-            pipeline_version=str(data.get("pipeline_version", "1.6.0")),
+            pipeline_version=str(data.get("pipeline_version", "1.6.1")),
             rules_version=str(data.get("rules_version", "1.1.0")),
             dpi=int(data.get("dpi", 150)),
             max_bytes=int(data.get("max_bytes", 10_000_000)),
@@ -212,6 +216,9 @@ structure_layout_enabled=bool(data.get("structure_layout_enabled", True)),
             structure_margin_pt=float(data.get("structure_margin_pt", 40.0)),
             structure_max_pt_per_char=float(data.get("structure_max_pt_per_char", 15.0)),
             job_ttl_seconds=int(data.get("job_ttl_seconds", 3600)),
+            max_concurrent_jobs=int(data.get("max_concurrent_jobs", 2)),
+            job_timeout_seconds=int(data.get("job_timeout_seconds", 900)),
+            upload_rate_per_minute=int(data.get("upload_rate_per_minute", 30)),
             ocr_circuit_failure_threshold=int(data.get("ocr_circuit_failure_threshold", 3)),
             ocr_circuit_open_seconds=int(data.get("ocr_circuit_open_seconds", 30)),
             ocr_batch_enabled=bool(data.get("ocr_batch_enabled", True)),

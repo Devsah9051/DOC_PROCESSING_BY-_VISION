@@ -41,6 +41,24 @@ from stages.s2_verify.verdict_engine import (
 __all__ = ["verify_pages", "verify_pages_async"]
 
 
+def _mark_render_mode(page, words) -> None:
+    """ADR-048: PDF text render mode per word from the text trace (3 = invisible,
+    7 = clip only, never painted). INVISIBLE_RENDER_MODE could never fire: the
+    render mode was read from span flags, which do not carry it."""
+    try:
+        spans = [(pymupdf.Rect(sp["bbox"]), int(sp.get("type", 0))) for sp in page.get_texttrace() or []]
+    except Exception:
+        return
+    hidden = [r for r, t in spans if t in (3, 7)]
+    if not hidden:
+        return
+    for w in words:
+        b = w["bbox"]
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        if any(r.x0 - 0.5 <= cx <= r.x1 + 0.5 and r.y0 - 0.5 <= cy <= r.y1 + 0.5 for r in hidden):
+            w["render_mode"] = 3
+
+
 OVERFLOW_BAND_PT = 45.0
 
 
@@ -160,6 +178,7 @@ def _process_page(page, doc, cfg, flags, text_words, all_injection_texts, page_i
         words = []
         flags.append(("TEXT_EXTRACTION_FAILED", f"page {pno}: {type(exc).__name__}", "medium", pno))
     words = _drop_page_overflow(page, doc, words, flags, all_injection_texts)
+    _mark_render_mode(page, words)
     has_text_layer = len(words) >= MIN_TEXT_LAYER_WORDS
     page_flags: List[Flag] = []
 

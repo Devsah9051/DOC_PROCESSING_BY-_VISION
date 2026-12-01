@@ -161,13 +161,14 @@ npm run build      # production build (dist/)
 See [Configuration (generated)](#configuration-generated).
 
 ## Test Count
-**554 tests** collected (2026-12-01, ADR-047): 544 passed, 10 skipped without a test DB, 0 failed; the
+**566 tests** collected (2026-12-01, ADR-048): 556 passed, 10 skipped without a test DB, 0 failed; the
 Postgres-marked tests pass with `TEST_DATABASE_URL` pointing at a `*_test` database. Reference environment:
 Python 3.11 + `uv sync` (PaddleOCR 3.4.1 / Paddle 3.2.2). Run locally on Linux with `scripts/dev.sh`; status and
 measurements in `PROGRESS_REPORT.md`. Suites: `scripts/eval/real_eval.py` (hand-labelled real resumes, local only),
 `scripts/eval/csv_suite.py` (resumes rendered from `resume_data.csv` + 16 attack techniques),
 `scripts/eval/attack_pdfs.py` (30 hand-built evasion cases), `scripts/eval/eval_labelled.py` (20 synthetic CVs).
-Uploads: PDF, DOCX, TXT and images (PNG, JPEG, TIFF, BMP; converted to PDF at intake).
+Uploads: PDF, DOCX, TXT and images (PNG, JPEG, TIFF, BMP; converted to PDF at intake). Set `EGCA_API_KEY` to
+require an API key (header `X-API-Key`; the frontend sends `VITE_API_KEY`); unset = open, for local development.
 
 ```bash
 # Postgres-marked tests run only against a database whose name ends in _test (tests/pg_guard.py)
@@ -179,7 +180,7 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 <!-- config-table:start -->
 | Key | Default | Notes |
 |---|---|---|
-| `pipeline_version` | 1.6.0 | 1.6.0: ADR-047 real-life resumes (image intake, OCR typography, margin headings, entry fallback); 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
+| `pipeline_version` | 1.6.1 | 1.6.1: ADR-048 open issues (DOCX styles, Stage 3 merge, hash scope, render mode, API guard); 1.6.0: ADR-047 real-life resumes (image intake, OCR typography, margin headings, entry fallback); 1.5.0: ADR-046 hardening (raw-layer diff, injection normalisation, taxonomy 2.0, entry parsing); 1.4.1: ADR-045 fixes (punctuation kept, letter-spacing, furniture, gutter header); 1.4.0: ADR-043 Phase C; 1.3.0: ADR-041 Phase A |
 | `rules_version` | 1.1.0 |  |
 | `dpi` | 150 |  |
 | `max_bytes` | 10000000 |  |
@@ -192,7 +193,7 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 | `scan_engine` | yara+cdr |  |
 | `scan_poll_interval` | 5 | DEPRECATED: scanner runs synchronously in Stage 1 |
 | `scan_max_attempts` | 5 | DEPRECATED: scanner runs synchronously in Stage 1 |
-| `cdr_dpi` | 200 |  |
+| `cdr_dpi` | 200 | UNUSED since targeted CDR (ADR-041 A5): full-page rasterising CDR is not called |
 | `cdr_reconstruct_pdf` | true |  |
 | `cdr_reconstruct_docx` | true |  |
 | `contrast_min` | 1.5 |  |
@@ -202,7 +203,7 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 | `iou_threshold` | 0.3 |  |
 | `fuzzy_threshold` | 85 |  |
 | `weights` | (dict, 15 entries - see config.yaml) |  |
-| `suspicious_score` | 5.0 |  |
+| `suspicious_score` | 5.0 | LEGACY: not used by any verdict (quarantine_threshold decides); kept for parser_build_id parity |
 | `review_threshold` | 2.0 |  |
 | `quarantine_threshold` | 5.0 |  |
 | `audit_rate` | 0.05 |  |
@@ -250,9 +251,12 @@ TEST_DATABASE_URL=postgresql://postgres:password@localhost:5432/egca_test PYTHON
 | `structure_margin_pt` | 40.0 | ADR-041 A6: F4 margin (real page sizes) |
 | `structure_max_pt_per_char` | 15.0 | ADR-041 A6: F5 character-spacing limit |
 | `job_ttl_seconds` | 3600 | ADR-039 P3-17: evict finished in-memory jobs after this many seconds |
+| `max_concurrent_jobs` | 2 | pipelines running at once; further uploads wait |
+| `job_timeout_seconds` | 900 | a job running longer fails with "timeout" |
+| `upload_rate_per_minute` | 30 | uploads per client address per minute (0 = off) |
 | `ocr_circuit_failure_threshold` | 3 |  |
 | `ocr_circuit_open_seconds` | 30 |  |
-| `ocr_batch_enabled` | true |  |
+| `ocr_batch_enabled` | true | false = OCR off (every OCR call unavailable; scans go to REVIEW) |
 | `ocr_second_look_enabled` | true | ADR-038: re-OCR crops of lines the full-page OCR missed |
 | `ocr_second_look_max_regions` | 20 |  |
 <!-- config-table:end -->

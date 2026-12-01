@@ -24,9 +24,19 @@ SEVERITY_WEIGHTS = {
     "Informational": 0.0,
 }
 
-# Read from config; fall back to previous effective values if not set
+# Module-level values are kept for importers; the scorers read the CURRENT config
+# (ADR-048: binding at import ignored a runtime / test config change)
 REVIEW_THRESHOLD = config.review_threshold   # one Medium finding alone reaches review
 QUARANTINE_THRESHOLD = config.quarantine_threshold  # one High finding alone reaches quarantine
+_SEV_RANK = {"Informational": 0, "Low": 1, "Medium": 2, "High": 3}
+
+
+def _tier(total: float) -> str:
+    if total >= float(config.quarantine_threshold):
+        return "QUARANTINE"
+    if total >= float(config.review_threshold):
+        return "REVIEW"
+    return "CLEAN"
 
 
 def _severity_to_weight(severity: str) -> float:
@@ -66,14 +76,7 @@ def compute_suspicion(findings: list[Finding]) -> tuple[float, str, list[str]]:
         w = _severity_to_weight(f.severity)
         total += w
         rule_ids.append(rule_id)
-
-    if total >= QUARANTINE_THRESHOLD:
-        tier = "QUARANTINE"
-    elif total >= REVIEW_THRESHOLD:
-        tier = "REVIEW"
-    else:
-        tier = "CLEAN"
-    return total, tier, rule_ids
+    return total, _tier(total), rule_ids
 
 
 def compute_suspicion_unified(findings: list[Finding]) -> tuple[float, str, list[str]]:
@@ -94,13 +97,7 @@ def compute_suspicion_unified(findings: list[Finding]) -> tuple[float, str, list
         w = float(entry[1]) if entry else _severity_to_weight(f.severity)
         total += w
         rule_ids.append(f.rule_id)
-    if total >= QUARANTINE_THRESHOLD:
-        tier = "QUARANTINE"
-    elif total >= REVIEW_THRESHOLD:
-        tier = "REVIEW"
-    else:
-        tier = "CLEAN"
-    return round(total, 2), tier, rule_ids
+    return round(total, 2), _tier(total), rule_ids
 
 
 def _score(findings: list[Finding]) -> tuple[float, str, list[str]]:
@@ -233,12 +230,14 @@ def govern_post(
             bbox=vf.bbox,
         ))
 
-    # Fallback for rule ids without a finding: only INJECTION_STRONG is High.
+    # Fallback for rule ids without a finding: the RULES registry severity
+    # (ADR-048: every such rule used to become "Medium", a Low rule included)
+    from stages.s2_verify.rules_engine import RULES as _RULES
     for rule_id in verdict.rules:
         if rule_id in seen_rules:
             continue
         seen_rules.add(rule_id)
-        sev = "High" if rule_id == "INJECTION_STRONG" else "Medium"
+        sev = _RULES[rule_id][0] if rule_id in _RULES else ("High" if rule_id == "INJECTION_STRONG" else "Medium")
         evidence = rule_evidence.get(rule_id, verdict.reasons[0] if verdict.reasons else "")
         findings.append(Finding(rule_id=rule_id, evidence=evidence, severity=sev))
 
@@ -249,7 +248,9 @@ def govern_post(
             if sev == "Informational":
                 continue  # Informational findings add 0 to suspicion
             rule_id = f.get("rule_id", "SCAN_FINDING")
-            # Deduplicate by rule_id
+            # one finding per rule_id; ADR-048: a duplicate keeps the HIGHER
+            # severity (a Stage 1 finding sharing an id with a weaker Stage 2
+            # finding used to be dropped)
             if rule_id not in seen_rules:
                 seen_rules.add(rule_id)
                 findings.append(Finding(
@@ -257,6 +258,11 @@ def govern_post(
                     evidence=f.get("description", ""),
                     severity=sev,
                 ))
+            else:
+                for k, ex in enumerate(findings):
+                    if ex.rule_id == rule_id and _SEV_RANK.get(sev, 2) > _SEV_RANK.get(ex.severity, 2):
+                        findings[k] = Finding(rule_id=rule_id, evidence=f.get("description", "") or ex.evidence,
+                                              severity=sev, page=ex.page, bbox=ex.bbox)
 
     # CDR applied means Stage 1 found medium-severity issues that required sanitization
     # Only add CDR_APPLIED if there are actual Medium findings (not just Informational)
@@ -327,10 +333,10 @@ def govern_post(
     proceed = tier != "QUARANTINE"
     if proceed:
         reason = "post_gate_passed"
-    elif s2_quarantine and total < QUARANTINE_THRESHOLD:
+    elif s2_quarantine and total < float(config.quarantine_threshold):
         reason = f"quarantined: stage2_verdict=QUARANTINE (total={total:.1f})"
     else:
-        reason = f"quarantined: total={total:.1f} >= {QUARANTINE_THRESHOLD}"
+        reason = f"quarantined: total={total:.1f} >= {config.quarantine_threshold}"
     if getattr(config, "unified_scoring", False):
         reason = f"{reason} (unified_score={total:.2f})"
 

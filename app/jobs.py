@@ -192,6 +192,9 @@ class JobManager:
         self._lock = asyncio.Lock()
         # ADR-039 P3-17: strong references so background tasks are not GC'd
         self._tasks: set = set()
+        # ADR-048: bounded concurrency - at most max_concurrent_jobs pipelines run
+        # at once (others wait as "pending"), each within job_timeout_seconds
+        self._slots: Optional[asyncio.Semaphore] = None
 
     def start(self, job: "Job", file_bytes: bytes, filename: str, upload_id: str):
         """Run the pipeline in the background, keeping a strong task reference
@@ -295,12 +298,18 @@ class JobManager:
                 loop.call_soon_threadsafe(job.queue.put_nowait, event)
 
         try:
-            output = await run_phase1_async(
-                file_bytes, filename, upload_id,
-                process_pool=self._process_pool,
-                thread_pool=self._thread_pool,
-                progress=progress,
-            )
+            if self._slots is None:
+                self._slots = asyncio.Semaphore(max(1, int(getattr(config, "max_concurrent_jobs", 2))))
+            async with self._slots:
+                output = await asyncio.wait_for(
+                    run_phase1_async(
+                        file_bytes, filename, upload_id,
+                        process_pool=self._process_pool,
+                        thread_pool=self._thread_pool,
+                        progress=progress,
+                    ),
+                    timeout=float(getattr(config, "job_timeout_seconds", 900)),
+                )
             result = output.model_dump()
             try:
                 from app.previews import render_previews
@@ -347,7 +356,8 @@ class JobManager:
             )
         except Exception as exc:  # noqa: BLE001
             job.status = "error"
-            job.error = str(exc)
+            job.error = (f"timeout after {getattr(config, 'job_timeout_seconds', 900)}s"
+                         if isinstance(exc, asyncio.TimeoutError) else (str(exc) or type(exc).__name__))
             for stage, tasks in STAGE_SUBTASKS.items():
                 for task in tasks:
                     await self._emit(job, stage, task, "failed", output={"error": str(exc)})
